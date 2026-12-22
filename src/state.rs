@@ -520,7 +520,9 @@ impl State {
             self.first_t = ev.t;
         }
         self.last_t = self.last_t.max(ev.t);
-        if ev.pm.is_some() && ev.a.is_none() {
+        // A teammate's own news can come without its id; it says nothing about main.
+        let teammate = ev.e == "TeammateIdle";
+        if ev.pm.is_some() && ev.a.is_none() && !teammate {
             self.permission_mode.clone_from(&ev.pm);
         }
         if self.agents.is_empty() {
@@ -558,13 +560,12 @@ impl State {
         }
         // PreCompact can come long before the compaction, with the agent working on meanwhile.
         if !matches!(ev.e.as_str(), "PreCompact" | "Notification")
+            && !teammate
             && let Some(a) = self.agents.iter_mut().find(|a| a.id == aid)
         {
             a.compacting = None;
         }
-        if ev.e != "TeammateIdle"
-            && let Some(a) = self.agents.iter_mut().find(|a| a.id == aid)
-        {
+        if !teammate && let Some(a) = self.agents.iter_mut().find(|a| a.id == aid) {
             a.idle = None;
         }
         match ev.e.as_str() {
@@ -611,7 +612,10 @@ impl State {
             }
             "PreToolUse" => {
                 self.needs_you = None;
-                self.start_turn();
+                // A subagent working on doesn't bring back a turn you interrupted.
+                if aid == "main" || !self.interrupted {
+                    self.start_turn();
+                }
                 let a = self.agent_mut(aid, ev);
                 a.calls += 1;
                 a.running_since = Some(ev.t);
@@ -881,8 +885,11 @@ impl State {
                 self.end_turn(ev.t, true);
                 self.turn_active = false;
                 self.time.idle_since.get_or_insert(ev.t);
+                // Esc closes whatever prompt was open, a subagent's included.
+                for a in &mut self.agents {
+                    a.waiting = None;
+                }
                 let main = &mut self.agents[0];
-                main.waiting = None;
                 main.act = None;
                 main.running_since = None;
             }
@@ -922,11 +929,12 @@ impl State {
             "TeammateIdle" => {
                 let named = self.agents.iter_mut().find(|a| match (&ev.a, &ev.name) {
                     (Some(id), _) => a.id == *id,
-                    (None, Some(_)) => a.name == ev.name,
+                    (None, Some(_)) => a.name == ev.name && !a.done,
                     _ => false,
                 });
                 if let Some(a) = named {
                     a.idle = Some(ev.t);
+                    a.compacting = None;
                     a.running_since = None;
                 }
             }
@@ -2123,6 +2131,65 @@ mod tests {
         assert_eq!(st.verdict(), Verdict::NeedsYou);
         st.apply(&at(4, "Interrupt", None));
         assert_eq!(st.verdict(), Verdict::Idle);
+    }
+
+    #[test]
+    fn a_subagent_working_on_does_not_undo_an_interrupt() {
+        let mut st = begun();
+        st.apply(&at(2, "SubagentStart", Some("a1")));
+        st.apply(&at(3, "Interrupt", None));
+        for (t, e) in [(4, "PreToolUse"), (5, "PostToolUse"), (6, "SubagentStop")] {
+            st.apply(&Event {
+                tool: Some("Read".into()),
+                ok: Some(true),
+                ..at(t, e, Some("a1"))
+            });
+            assert_eq!(st.verdict(), Verdict::Idle, "after {e}");
+        }
+        assert!(st.agents[1].done);
+        st.apply(&Event {
+            tool: Some("Read".into()),
+            ..at(7, "PreToolUse", None)
+        });
+        assert_eq!(st.verdict(), Verdict::OnTrack, "main itself went on");
+    }
+
+    #[test]
+    fn an_interrupt_closes_a_subagents_prompt_too() {
+        let mut st = begun();
+        st.apply(&at(2, "SubagentStart", Some("a1")));
+        st.apply(&at(3, "PermissionRequest", Some("a1")));
+        assert_eq!(st.verdict(), Verdict::NeedsYou);
+        st.apply(&at(4, "Interrupt", None));
+        assert_eq!(st.verdict(), Verdict::Idle);
+    }
+
+    #[test]
+    fn an_idle_teammate_says_nothing_about_main() {
+        let mut st = begun();
+        st.permission_mode = Some("auto".into());
+        st.apply(&at(3, "PreCompact", None));
+        for t in [2, 4] {
+            st.apply(&spawn(t, "s", Some("researcher"), "Explore"));
+            let id = format!("a{t}");
+            st.apply(&Event {
+                at: Some("Explore".into()),
+                ..at(t, "SubagentStart", Some(&id))
+            });
+        }
+        // Spawning is main at work, which ends a compaction; start one again.
+        st.apply(&at(5, "PreCompact", None));
+        st.apply(&at(5, "SubagentStop", Some("a2")));
+        st.apply(&Event {
+            name: Some("researcher".into()),
+            pm: Some("default".into()),
+            ..at(6, "TeammateIdle", None)
+        });
+        assert!(st.compacting(&st.agents[0], 7));
+        assert_eq!(st.permission_mode.as_deref(), Some("auto"));
+        // Two went by that name; the finished one can't go idle.
+        assert_eq!(st.agent_status(&st.agents[1], 7), AgentStatus::Done);
+        assert_eq!(st.agent_status(&st.agents[2], 7), AgentStatus::Idle);
     }
 
     #[test]

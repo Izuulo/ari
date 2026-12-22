@@ -113,15 +113,19 @@ impl App {
         let (Some(dir), Some(sel)) = (view.edit.take(), view.settings) else {
             return;
         };
+        // The row that was on screen: a reload can move the others.
+        let Some(item) = self.items().into_iter().nth(sel) else {
+            return;
+        };
         // A hand edit since the last frame must win over (or block) this save.
         self.reload_config();
         if self.cfg_error.is_some() {
             self.settings_note = Some("fix config.toml first (or delete it)".into());
             return;
         }
-        let Some(item) = self.items().into_iter().nth(sel) else {
+        if !self.items().iter().any(|i| i.key == item.key) {
             return;
-        };
+        }
         self.settings_note = None;
         if dir == 0 {
             settings::reset(&mut self.file, &item.key);
@@ -1840,6 +1844,24 @@ mod key_tests {
 
         type_in(&mut app, "chain.0", "", KeyCode::Enter);
         assert!(config::load_from(&p).unwrap().chain.commands.is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_key_press_acts_on_the_row_that_was_on_screen() {
+        let prices = "[prices.a]\ninput = 1.0\n[prices.b]\ninput = 2.0\n";
+        let (mut app, root, p) = app_with_cfg("rowshift", Some(prices));
+        let mut v = View {
+            settings: app.items().iter().position(|it| it.key == "price.b"),
+            edit: Some(0),
+            ..View::default()
+        };
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&p, format!("[chain]\ncommands = [\"x\"]\n{prices}")).unwrap();
+        app.apply_edit(&mut v);
+        let saved = config::load_from(&p).unwrap();
+        assert_eq!(saved.prices.keys().collect::<Vec<_>>(), ["a"]);
+        assert_eq!(saved.chain.commands, ["x"]);
         let _ = std::fs::remove_dir_all(root);
     }
 

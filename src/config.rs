@@ -226,7 +226,7 @@ pub struct Chain {
 
 /// Where the session auto-compacts: worked out from its window, or a fixed % of it.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
-#[serde(from = "RawCompactAt", into = "RawCompactAt")]
+#[serde(try_from = "RawCompactAt", into = "RawCompactAt")]
 pub enum CompactAt {
     #[default]
     Auto,
@@ -240,12 +240,17 @@ enum RawCompactAt {
     Word(String),
 }
 
-impl From<RawCompactAt> for CompactAt {
-    fn from(r: RawCompactAt) -> Self {
-        match r {
-            RawCompactAt::Pct(p) => CompactAt::Pct(p),
-            RawCompactAt::Word(_) => CompactAt::Auto,
-        }
+impl TryFrom<RawCompactAt> for CompactAt {
+    type Error = String;
+    fn try_from(r: RawCompactAt) -> Result<Self, String> {
+        let pct = match &r {
+            RawCompactAt::Word(w) if w == "auto" => return Ok(CompactAt::Auto),
+            RawCompactAt::Pct(p) => Some(*p),
+            RawCompactAt::Word(w) => w.trim_end_matches([' ', '%']).trim().parse().ok(),
+        };
+        pct.filter(|p| (1..=100).contains(p))
+            .map(CompactAt::Pct)
+            .ok_or("compact_at must be \"auto\" or a percent from 1 to 100".into())
     }
 }
 
@@ -288,7 +293,7 @@ impl From<RawThresholds> for Thresholds {
             // The settings screen saved every key, so 90, the old default, was rarely a choice.
             compact_at: r.compact_at.unwrap_or(match r.compact_pct {
                 None | Some(90) => CompactAt::Auto,
-                Some(p) => CompactAt::Pct(p),
+                Some(p) => CompactAt::Pct(p.clamp(1, 100)),
             }),
         }
     }
@@ -476,6 +481,27 @@ pub fn problems(cfg: &Config) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_at_reads_auto_and_percents_and_refuses_the_rest() {
+        let at = |v: &str| {
+            toml::from_str::<Config>(&format!("[thresholds]\ncompact_at = {v}\n"))
+                .map(|c| c.thresholds.compact_at)
+                .map_err(|e| e.to_string())
+        };
+        assert_eq!(at("\"auto\""), Ok(CompactAt::Auto));
+        for p in ["85", "\"85\"", "\"85%\"", "\" 85 % \""] {
+            assert_eq!(at(p), Ok(CompactAt::Pct(85)), "{p}");
+        }
+        for bad in ["\"atuo\"", "\"\"", "0", "101", "\"300%\"", "true"] {
+            assert!(at(bad).is_err(), "{bad}");
+        }
+        assert!(
+            at("\"atuo\"")
+                .unwrap_err()
+                .contains("\"auto\" or a percent")
+        );
+    }
 
     #[test]
     fn readme_lists_every_statusline_switch() {

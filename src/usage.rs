@@ -118,13 +118,9 @@ pub fn load(dir: &std::path::Path) -> Usage {
 }
 
 /// `from_value`, plus the one thing about the window the payload leaves out: whether
-/// auto-compaction is off. That can only be when the window is the model's full size.
+/// auto-compaction is off.
 pub fn read(v: &Value) -> Usage {
-    let mut u = from_value(v);
-    u.compact_off = u.window.is_some()
-        && u.window == u.ctx_size
-        && crate::window::auto_compact_off(u.dir.as_deref().map(std::path::Path::new));
-    u
+    parse(v, crate::window::auto_compact_off)
 }
 
 /// Claude Code 2.1.336 made `used_percentage` a share of the auto-compact window.
@@ -134,6 +130,11 @@ fn pct_of_auto_window(version: &str) -> bool {
 }
 
 pub fn from_value(v: &Value) -> Usage {
+    parse(v, |_| false)
+}
+
+/// `off`: is auto-compaction switched off for this project? Asked only when the numbers don't say.
+fn parse(v: &Value, off: impl Fn(Option<&std::path::Path>) -> bool) -> Usage {
     let s = |p: &str| v.pointer(p).and_then(Value::as_str).map(String::from);
     let f = |p: &str| v.pointer(p).and_then(Value::as_f64);
     let u = |p: &str| v.pointer(p).and_then(Value::as_u64);
@@ -149,20 +150,26 @@ pub fn from_value(v: &Value) -> Usage {
     let mut window = ctx_used
         .zip(ctx_pct)
         .and_then(|(n, pct)| crate::window::from_reading(n, pct, ctx_size));
-    // A resumed or forked session reports a percent of the full window until its first reply,
-    // which is also when `prompt_cache` appears.
-    if let (Some(n), Some(w)) = (ctx_used, window)
-        && window == ctx_size
-        && v.get("prompt_cache").is_none()
-        && s("/version").is_some_and(|v| pct_of_auto_window(&v))
-    {
-        let w = crate::window::guess(s("/model/id").as_deref(), Some(w), n);
-        window = Some(w);
-        ctx_pct = Some(n as f64 * 100.0 / w as f64);
-    }
     let dir = s("/workspace/project_dir")
         .or_else(|| s("/workspace/current_dir"))
         .or_else(|| s("/cwd"));
+    // A window smaller than the model's is proof that auto-compaction is on.
+    let proven = window.is_some() && window != ctx_size;
+    let compact_off =
+        !proven && ctx_size.is_some() && off(dir.as_deref().map(std::path::Path::new));
+    if compact_off {
+        window = ctx_size;
+    } else if !proven
+        // A resumed or forked session reports a percent of the full window until its first
+        // reply, which is also when `prompt_cache` appears.
+        && v.get("prompt_cache").is_none()
+        && s("/version").is_some_and(|v| pct_of_auto_window(&v))
+        && let Some((n, full)) = ctx_used.filter(|n| *n > 0).zip(ctx_size)
+    {
+        let w = crate::window::guess(s("/model/id").as_deref(), Some(full), n);
+        window = Some(w);
+        ctx_pct = Some(n as f64 * 100.0 / w as f64);
+    }
     Usage {
         app_limits: Vec::new(),
         session_id: s("/session_id"),
@@ -180,7 +187,7 @@ pub fn from_value(v: &Value) -> Usage {
         cwd: s("/workspace/current_dir").or_else(|| s("/cwd")),
         session_name: s("/session_name"),
         window,
-        compact_off: false,
+        compact_off,
         ctx_pct: ctx_pct.map(|p| p.min(100.0)),
         ctx_size,
         ctx_used,
@@ -321,6 +328,39 @@ mod tests {
         assert_eq!(at("2.1.352", json!({"prompt_cache": {"warm": true}})), full);
         assert_eq!(at("2.1.335", json!({})), full, "always of the full window");
         assert_eq!(at("", json!({})), full);
+    }
+
+    #[test]
+    fn auto_compact_off_is_seen_before_the_first_reply_and_under_5_pct() {
+        let at = |used: u64, pct: u64, off: bool, cache: bool| {
+            let mut v = json!({"version": "2.1.354", "model": {"id": "claude-opus-5-6"},
+                "context_window": {"total_input_tokens": used,
+                    "context_window_size": 1_000_000, "used_percentage": pct}});
+            if cache {
+                v["prompt_cache"] = json!({"warm": true});
+            }
+            let u = parse(&v, |_| off);
+            (u.window, u.ctx_pct.map(f64::round), u.compact_off)
+        };
+        let full = |pct: f64| (Some(1_000_000), Some(pct), true);
+        assert_eq!(at(273_393, 27, true, false), full(27.0), "resumed");
+        assert_eq!(at(273_393, 27, true, true), full(27.0));
+        assert_eq!(
+            at(40_000, 4, true, true),
+            full(4.0),
+            "too little to tell from"
+        );
+        // On: a smaller window is proof by itself, so the settings aren't asked.
+        assert_eq!(
+            at(160_000, 40, true, true),
+            (Some(400_000), Some(40.0), false)
+        );
+        // On, resumed with little in it: 4% of the full window is 10% of the real one.
+        assert_eq!(
+            at(40_000, 4, false, false),
+            (Some(400_000), Some(10.0), false)
+        );
+        assert_eq!(at(12_000, 3, false, true), (None, Some(3.0), false));
     }
 
     #[test]

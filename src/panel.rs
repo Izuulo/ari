@@ -1495,7 +1495,8 @@ fn usage(st: &State, u: &Usage, x: &Extras, cfg: &Config, c: &Ctx, now: u64) -> 
         }]);
     }
     let soon = x.compacts_in.filter(|n| *n <= crate::bar::COMPACT_SOON);
-    if st.agents.first().is_some_and(|a| st.compacting(a, now)) {
+    let compacting = st.agents.first().is_some_and(|a| st.compacting(a, now));
+    if compacting {
         rows.push(vec![c.span(
             "    ⟲ compacting now".to_string(),
             Style::new().fg(Color::Yellow),
@@ -1509,7 +1510,7 @@ fn usage(st: &State, u: &Usage, x: &Extras, cfg: &Config, c: &Ctx, now: u64) -> 
     } else if u.ctx_pct.is_some() {
         rows.push(vec![c.dim(format!("    {}", window.note(cfg)))]);
     }
-    if let Some(t) = st.compacted_at {
+    if let Some(t) = st.compacted_at.filter(|_| !compacting) {
         rows.push(vec![c.dim(format!("    ⟲ compacted {}", local_hhmm(t)))]);
     }
     let lim = |l: Option<Limit>| {
@@ -3242,6 +3243,7 @@ pub(crate) mod tests {
         st.agents[0].compacting = Some(NOW - 5_000);
         let out = show(&st, &u);
         assert!(out.contains("│     ⟲ compacting now"), "{out}");
+        assert!(!out.contains("⟲ compacted"), "not both at once: {out}");
         assert!(!out.contains("auto-compact off"), "{out}");
     }
 
