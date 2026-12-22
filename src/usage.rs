@@ -100,6 +100,12 @@ pub fn read(v: &Value) -> Usage {
     u
 }
 
+/// Claude Code 2.1.336 made `used_percentage` a share of the auto-compact window.
+fn pct_of_auto_window(version: &str) -> bool {
+    let mut n = version.split('.').map_while(|p| p.parse::<u32>().ok());
+    (n.next(), n.next(), n.next()) >= (Some(2), Some(1), Some(336))
+}
+
 pub fn from_value(v: &Value) -> Usage {
     let s = |p: &str| v.pointer(p).and_then(Value::as_str).map(String::from);
     let f = |p: &str| v.pointer(p).and_then(Value::as_f64);
@@ -110,9 +116,23 @@ pub fn from_value(v: &Value) -> Usage {
             resets_at: u(&format!("/rate_limits/{name}/resets_at")).unwrap_or(0),
         })
     };
-    let ctx_pct = f("/context_window/used_percentage");
+    let mut ctx_pct = f("/context_window/used_percentage");
     let ctx_size = u("/context_window/context_window_size");
     let ctx_used = u("/context_window/total_input_tokens");
+    let mut window = ctx_used
+        .zip(ctx_pct)
+        .and_then(|(n, pct)| crate::window::from_reading(n, pct, ctx_size));
+    // A resumed or forked session reports a percent of the full window until its first reply,
+    // which is also when `prompt_cache` appears.
+    if let (Some(n), Some(w)) = (ctx_used, window)
+        && window == ctx_size
+        && v.get("prompt_cache").is_none()
+        && s("/version").is_some_and(|v| pct_of_auto_window(&v))
+    {
+        let w = crate::window::guess(s("/model/id").as_deref(), Some(w), n);
+        window = Some(w);
+        ctx_pct = Some(n as f64 * 100.0 / w as f64);
+    }
     let dir = s("/workspace/project_dir")
         .or_else(|| s("/workspace/current_dir"))
         .or_else(|| s("/cwd"));
@@ -131,9 +151,7 @@ pub fn from_value(v: &Value) -> Usage {
         }),
         dir,
         session_name: s("/session_name"),
-        window: ctx_used
-            .zip(ctx_pct)
-            .and_then(|(n, pct)| crate::window::from_reading(n, pct, ctx_size)),
+        window,
         compact_off: false,
         ctx_pct: ctx_pct.map(|p| p.min(100.0)),
         ctx_size,
@@ -247,6 +265,26 @@ mod tests {
         assert_eq!(at(273_393, json!(27)).window, Some(1_000_000));
         assert_eq!(at(0, Value::Null).window, None, "no reply yet");
         assert_eq!(at(500_000, json!(125)).ctx_pct, Some(100.0));
+    }
+
+    #[test]
+    fn a_resumed_session_reads_the_same_before_its_first_reply() {
+        // A real resume: 23% before, 9% of the full window until the next reply.
+        let at = |version: &str, extra: Value| {
+            let mut v = json!({"version": version, "model": {"id": "claude-opus-5-5"},
+                "context_window": {"total_input_tokens": 93_128,
+                    "context_window_size": 1_000_000, "used_percentage": 9}});
+            v.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let u = from_value(&v);
+            (u.window, u.ctx_pct.map(f64::round))
+        };
+        let full = (Some(1_000_000), Some(9.0));
+        assert_eq!(at("2.1.352", json!({})), (Some(400_000), Some(23.0)));
+        assert_eq!(at("2.1.352", json!({"prompt_cache": {"warm": true}})), full);
+        assert_eq!(at("2.1.335", json!({})), full, "always of the full window");
+        assert_eq!(at("", json!({})), full);
     }
 
     #[test]

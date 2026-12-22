@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Context knows about auto-compact.** Every context number (statusline, panel, hub, zoom, `--all`) is measured against the window the session compacts at, usually 400k on a 1M model, so the screens agree and none reads over 100%. The panel and zoom say where it compacts (`compacts at ~367k (92%)`), the statusline shows `ctx ⟲ compacting` while it runs, and a session with auto-compact off says so.
+- `compact_at = "auto"` replaces `compact_pct`. A `compact_pct` you changed carries over; the old default, 90, becomes `auto`.
+- Fixed: a subagent's compaction was counted as main's, which marked main compacted, could warn `⟲ redo` and skewed the forecast. Existing sessions rebuild once.
+- Fixed: a resumed or forked session showed too low a context % until its first reply.
 - **`ari find <text>`** searches every Claude Code transcript, newest first, and prints each match's folder, date, first prompt, a snippet and the exact `cd … && claude --resume <id>` line. `--here` keeps this folder's sessions, `--limit` shows more than 10.
 - **Context at start.** Under the ctx bar `ari watch` shows how much context was already used before Claude's first reply (system prompt, tools, MCP servers, CLAUDE.md, first message), `▲` from 20% of the window; the hub zoom's context box too. Token caches rebuild once.
 - Calm view in `ari watch` names the folder it follows in the top-right of its border.

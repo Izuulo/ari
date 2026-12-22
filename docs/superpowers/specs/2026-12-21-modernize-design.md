@@ -9,7 +9,7 @@ Three parts, each its own plan and pull request, in this order. 0.5.0 is all thr
 ## What was measured (2026-12-21, Claude Code 2.1.354, the owner's logs)
 
 - Since 2.1.336 `context_window.used_percentage` is relative to the **auto-compact window**; `context_window_size` is still the model's full window (1M).
-- Deriving the window from `total_input_tokens` ÷ `used_percentage` gives 400k for 69 sessions, 1M for 3, and nothing for 20 that had no reading yet.
+- Deriving the window from `total_input_tokens` ÷ `used_percentage` gives 400k for 69 sessions, 1M for 3, and nothing for 20 that had no reading yet. The three weren't 1M windows: a resumed or forked session reports a percent of the full window until its first reply (one went from 23% to 9% with the same tokens). `prompt_cache` is missing in exactly that state.
 - The docs put compaction at about 367k on a 400k window and 967k on 1M: a reserve of about 33k. Logged drops start at 89–92%.
 - The largest subagent contexts are 367–371k, so subagents compact at the same point.
 - A session with no statusline payload falls back to a 200k window: its main works out to 123% and its subagents to as much as 141%.
@@ -32,6 +32,7 @@ Three parts, each its own plan and pull request, in this order. 0.5.0 is all thr
 New `src/window.rs`, pure functions, no state on disk. First match wins:
 
 1. **From the payload:** the range of windows that would round to the reported percentage, `used·100/(pct±0.5)`. If the model's full size is in the range, that is the window. This also covers Claude Code before 2.1.336. Otherwise it is the roundest number in the range (steps of 100k, 50k, 25k, 10k, 5k, 1k).
+   Before a resumed session's first reply (full size fits, no `prompt_cache`, 2.1.336 or later) the reading is dropped, and the percentage is worked out from rule 2.
 2. **By model, when there is no reading:** 400k for models with a native 1M window (Fable, Opus 4.7 and later, Sonnet 5 and later, Haiku 5.5), else 200k; never above the reported full size.
 3. **Correction:** if the tokens in use exceed the result, use the full size, or 1M when that is unknown.
 
