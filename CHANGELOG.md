@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.8 - 2026-12-21
 
 - **Twelve new statusline items**, all off until you add them with `show = [...]` or on the settings screen: `model`, `effort`, `fast`, `thinking`, `mode`, `folder`, `branch`, `pr`, `lines`, `time`, `cache` and `spend`. They sit at the end of the row. Nobody's row changes on upgrade.
 - **Spend limit.** If your organization sets one, the panel's usage section shows it, with dollars and period when Claude Code sends them.
