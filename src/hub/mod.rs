@@ -265,6 +265,7 @@ pub(crate) fn glyph(i: &Input, a: &Agent) -> (String, Style) {
     }
     match i.st.agent_status(a, i.now) {
         AgentStatus::Done => ("✓".into(), ok()),
+        AgentStatus::Idle => ("◌".into(), faint()),
         AgentStatus::Stale => ("?".into(), faint()),
         AgentStatus::Running if a.recent.back().is_some_and(|r| r.ok == Some(false)) => {
             ("↻".into(), warn())
@@ -423,7 +424,7 @@ pub(crate) fn node_style(i: &Input, a: &Agent) -> Style {
             crate::panel::verdict_style(v).remove_modifier(Modifier::BOLD | Modifier::REVERSED);
         s.sub_modifier = Modifier::empty();
         s
-    } else if a.done || i.st.agent_status(a, i.now) == AgentStatus::Stale {
+    } else if a.id != "main" && i.st.agent_status(a, i.now) != AgentStatus::Running {
         faint()
     } else if a.recent.back().is_some_and(|r| r.ok == Some(false)) {
         warn()

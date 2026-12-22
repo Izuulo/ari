@@ -37,7 +37,7 @@ pub struct Screen<'a> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub group: &'static str,
-    /// A `Config` field, `color.<role>`, `hide.<segment>`, `hide_panel.<section>`,
+    /// A `Config` field, `color.<role>`, `hide.<segment>`, `show.<segment>`, `hide_panel.<section>`,
     /// `notify_on.<verdict>`, `chain.<index>`, `chain.add` or `price.<model>`.
     pub key: String,
     pub label: String,
@@ -101,15 +101,17 @@ pub fn items(cfg: &Config, models: &[String]) -> Vec<Item> {
         label: label.into(),
     };
     let fixed = |&(group, key, label): &(&'static str, &str, &str)| row(group, key, label);
-    let switches = |group, details: bool| {
+    let switches = |group, on: bool, details: bool| {
+        let list = if on { "hide" } else { "show" };
         SEGMENTS
             .iter()
-            .filter(move |s| s.of.is_empty() != details)
-            .map(move |s| row(group, &format!("hide.{}", s.id), s.label))
+            .filter(move |s| s.on == on && s.of.is_empty() != details)
+            .map(move |s| row(group, &format!("{list}.{}", s.id), s.label))
     };
     let mut out: Vec<Item> = FIRST.iter().map(fixed).collect();
-    out.extend(switches("STATUSLINE", false));
-    out.extend(switches("STATUSLINE DETAILS", true));
+    out.extend(switches("STATUSLINE", true, false));
+    out.extend(switches("STATUSLINE DETAILS", true, true));
+    out.extend(switches("MORE FOR THE STATUSLINE", false, false));
     out.extend(NEXT.iter().map(fixed));
     let chain = "CHAINED STATUSLINE";
     out.extend(
@@ -237,6 +239,9 @@ pub fn value(cfg: &Config, key: &str) -> String {
             .cloned()
             .unwrap_or_else(|| "theme".into());
     }
+    if let Some(id) = key.strip_prefix("show.") {
+        return on(cfg.shows(id));
+    }
     if let Some((list, id)) = switch(cfg, key) {
         return on(!list.iter().any(|h| h == id));
     }
@@ -307,6 +312,15 @@ pub fn step(cfg: &mut Config, key: &str, dir: i8) {
             Some(c) => cfg.colors.insert(role.into(), c.into()),
             None => cfg.colors.remove(role),
         };
+        return;
+    }
+    if let Some(id) = key.strip_prefix("show.") {
+        let add = !cfg.shows(id);
+        cfg.show.retain(|s| s != id);
+        cfg.hide.retain(|s| s != id);
+        if add {
+            cfg.show.push(id.into());
+        }
         return;
     }
     if let Some((list, id)) = switch_mut(cfg, key) {
@@ -536,6 +550,11 @@ pub fn reset(cfg: &mut Config, key: &str) {
         }
         return;
     }
+    if let Some(id) = key.strip_prefix("show.") {
+        cfg.show.retain(|s| s != id);
+        cfg.hide.retain(|s| s != id);
+        return;
+    }
     // Chained commands stay: emptying one is how it goes.
     if let Some(m) = key.strip_prefix("price.") {
         cfg.prices.remove(m);
@@ -585,11 +604,12 @@ mod tests {
             assert!(it.iter().any(|i| i.key == format!("color.{r}")), "{r}");
         }
         for f in &SEGMENTS {
-            let i = it.iter().find(|i| i.key == format!("hide.{}", f.id));
-            let group = if f.of.is_empty() {
-                "STATUSLINE"
-            } else {
-                "STATUSLINE DETAILS"
+            let list = if f.on { "hide" } else { "show" };
+            let i = it.iter().find(|i| i.key == format!("{list}.{}", f.id));
+            let group = match (f.on, f.of.is_empty()) {
+                (true, true) => "STATUSLINE",
+                (true, false) => "STATUSLINE DETAILS",
+                _ => "MORE FOR THE STATUSLINE",
             };
             assert_eq!(i.unwrap().group, group, "{}", f.id);
         }
@@ -609,12 +629,32 @@ mod tests {
                 "COLOURS",
                 "STATUSLINE",
                 "STATUSLINE DETAILS",
+                "MORE FOR THE STATUSLINE",
                 "PANEL",
                 "ALERTS",
                 "CHAINED STATUSLINE",
                 "DATA"
             ]
         );
+    }
+
+    #[test]
+    fn show_rows_switch_on_and_back_off() {
+        let mut c = Config::default();
+        assert_eq!(value(&c, "show.branch"), "off");
+        step(&mut c, "show.branch", 1);
+        assert_eq!(
+            (c.show.clone(), value(&c, "show.branch")),
+            (vec!["branch".into()], "on".into())
+        );
+        // Hidden by hand as well: the row reads off, and one press shows it.
+        c.hide.push("branch".into());
+        assert_eq!(value(&c, "show.branch"), "off");
+        step(&mut c, "show.branch", -1);
+        assert_eq!(value(&c, "show.branch"), "on");
+        assert!(c.hide.is_empty());
+        reset(&mut c, "show.branch");
+        assert_eq!(c, Config::default());
     }
 
     #[test]

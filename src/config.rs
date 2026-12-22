@@ -32,14 +32,35 @@ pub struct Segment {
     pub label: &'static str,
     /// A detail inside these items, gone when they are; empty for an item of its own.
     pub of: &'static [&'static str],
+    /// Shown unless `hide` names it; the others only when `show` does.
+    pub on: bool,
 }
 
 const fn item(id: &'static str, label: &'static str) -> Segment {
-    Segment { id, label, of: &[] }
+    Segment {
+        id,
+        label,
+        of: &[],
+        on: true,
+    }
 }
 
-/// Everything the statusline row can show, in row order: what `hide` understands.
-pub const SEGMENTS: [Segment; 18] = [
+const fn extra(id: &'static str, label: &'static str) -> Segment {
+    Segment {
+        on: false,
+        ..item(id, label)
+    }
+}
+
+const fn detail(id: &'static str, label: &'static str, of: &'static [&'static str]) -> Segment {
+    Segment {
+        of,
+        ..item(id, label)
+    }
+}
+
+/// Everything the statusline row can show, in row order: what `hide` and `show` understand.
+pub const SEGMENTS: [Segment; 30] = [
     item("verdict", "verdict · how it's going"),
     item("redo", "redo · repeated work"),
     item("test_changes", "test changes · ⚠ flags"),
@@ -54,26 +75,22 @@ pub const SEGMENTS: [Segment; 18] = [
     item("7d", "7d · weekly limit"),
     item("cost", "cost · session cost"),
     item("tokens", "tokens · token count"),
-    Segment {
-        id: "stuck_tokens",
-        label: "tokens spent while stuck",
-        of: &["verdict"],
-    },
-    Segment {
-        id: "compact_forecast",
-        label: "~4t · turns to compact",
-        of: &["ctx"],
-    },
-    Segment {
-        id: "resets",
-        label: "↺ · time to limit reset",
-        of: &["5h", "7d"],
-    },
-    Segment {
-        id: "week_warning",
-        label: "▲ · when 7d runs out",
-        of: &["7d"],
-    },
+    extra("model", "model"),
+    extra("effort", "effort level"),
+    extra("fast", "fast mode"),
+    extra("thinking", "thinking on"),
+    extra("mode", "permission mode"),
+    extra("folder", "folder · follows cd"),
+    extra("branch", "git branch"),
+    extra("pr", "pull request"),
+    extra("lines", "lines added, removed"),
+    extra("time", "session time"),
+    extra("cache", "cache hit rate"),
+    extra("spend", "spend limit"),
+    detail("stuck_tokens", "tokens spent while stuck", &["verdict"]),
+    detail("compact_forecast", "~4t · turns to compact", &["ctx"]),
+    detail("resets", "↺ · time to limit reset", &["5h", "7d", "spend"]),
+    detail("week_warning", "▲ · when 7d runs out", &["7d"]),
 ];
 /// Panel sections `hide_panel` understands (`tasks` is the checklist bar in the header).
 pub const SECTIONS: [&str; 8] = [
@@ -170,6 +187,8 @@ pub struct Config {
     pub theme: String,
     /// Statusline segments to leave out.
     pub hide: Vec<String>,
+    /// Statusline segments to add that are off by default.
+    pub show: Vec<String>,
     /// Panel sections to leave out.
     pub hide_panel: Vec<String>,
     pub face: bool,
@@ -309,6 +328,7 @@ impl Default for Config {
             position: Position::Top,
             theme: "default".into(),
             hide: Vec::new(),
+            show: Vec::new(),
             hide_panel: Vec::new(),
             face: false,
             bell: false,
@@ -362,7 +382,8 @@ impl Default for Notify {
 impl Config {
     /// Is this statusline switch on?
     pub fn shows(&self, id: &str) -> bool {
-        !self.hide.iter().any(|h| h == id)
+        let on = SEGMENTS.iter().any(|s| s.id == id && s.on) || self.show.iter().any(|h| h == id);
+        on && !self.hide.iter().any(|h| h == id)
     }
 }
 
@@ -426,9 +447,11 @@ pub fn problems(cfg: &Config) -> Vec<String> {
             out.push(format!("{role}: can't read colour \"{value}\""));
         }
     }
-    for id in &cfg.hide {
-        if !SEGMENTS.iter().any(|s| s.id == id) {
-            out.push(format!("hide: unknown segment \"{id}\""));
+    for (key, ids) in [("hide", &cfg.hide), ("show", &cfg.show)] {
+        for id in ids {
+            if !SEGMENTS.iter().any(|s| s.id == id) {
+                out.push(format!("{key}: unknown segment \"{id}\""));
+            }
         }
     }
     for id in &cfg.hide_panel {
@@ -457,9 +480,11 @@ mod tests {
     #[test]
     fn readme_lists_every_statusline_switch() {
         let readme = include_str!("../README.md");
-        let table = readme.split("| `hide` id |").nth(1).unwrap();
-        let table = table.split("| Theme |").next().unwrap();
+        let tables = readme.split("| `hide` id |").nth(1).unwrap();
+        let tables = tables.split("| Theme |").next().unwrap();
+        let (hide, show) = tables.split_once("| `show` id |").unwrap();
         for s in &SEGMENTS {
+            let table = if s.on { hide } else { show };
             assert!(table.contains(&format!("`{}`", s.id)), "{}", s.id);
         }
     }

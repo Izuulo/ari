@@ -1,0 +1,16 @@
+{
+  "description": "ARI: events Claude Code 2.1.89 added. In a file of their own because an older Claude Code refuses a whole hooks file over one event it doesn't know.",
+  "hooks": {
+    "PermissionDenied": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v ari >/dev/null 2>&1 && ari hook || true",
+            "timeout": 1
+          }
+        ]
+      }
+    ]
+  }
+}

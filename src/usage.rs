@@ -13,6 +13,8 @@ pub struct Usage {
     pub project: Option<String>,
     /// The project folder's full path.
     pub dir: Option<String>,
+    /// Where the session's shell is now; `cd` moves it.
+    pub cwd: Option<String>,
     /// Claude Code's title for the session ("next milestone").
     pub session_name: Option<String>,
     /// Percent of the auto-compact window in use, 100 at most.
@@ -26,6 +28,8 @@ pub struct Usage {
     pub compact_off: bool,
     pub five_h: Option<Limit>,
     pub seven_d: Option<Limit>,
+    /// Only behind a Claude apps gateway with spend limits.
+    pub spend: Option<Spend>,
     pub cost_usd: Option<f64>,
     pub duration_ms: Option<u64>,
     pub api_duration_ms: Option<u64>,
@@ -35,6 +39,7 @@ pub struct Usage {
     pub pr: Option<Pr>,
     pub effort: Option<String>,
     pub fast: bool,
+    pub thinking: bool,
     pub worktree: Option<String>,
     /// Prompt-cache state; absent on older Claude Code.
     pub cache: Option<CacheState>,
@@ -47,6 +52,8 @@ pub struct Usage {
 #[serde(default)]
 pub struct CacheState {
     pub warm: bool,
+    /// Share of the main conversation's input read from the cache, 0 to 1.
+    pub hit: Option<f64>,
     /// Claude Code has seen caching happen (`caching_observed`).
     pub observed: bool,
     /// Unix epoch seconds.
@@ -71,6 +78,26 @@ pub struct Limit {
     pub pct: f64,
     /// Unix epoch seconds.
     pub resets_at: u64,
+}
+
+/// The organization's spend limit. The dollars and period may be missing.
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Spend {
+    /// Can pass 100.
+    pub limit: Limit,
+    pub used_usd: Option<f64>,
+    pub limit_usd: Option<f64>,
+    /// `daily`, `weekly` or `monthly`.
+    pub period: Option<String>,
+}
+
+impl Spend {
+    /// `$314/$500`, when both are known.
+    pub fn dollars(&self) -> Option<String> {
+        let (used, limit) = self.used_usd.zip(self.limit_usd)?;
+        Some(format!("${used:.0}/${limit:.0}"))
+    }
 }
 
 /// A session dir's `usage.json` (the last statusline payload); defaults when missing or broken.
@@ -150,6 +177,7 @@ pub fn from_value(v: &Value) -> Usage {
                 .map(String::from)
         }),
         dir,
+        cwd: s("/workspace/current_dir").or_else(|| s("/cwd")),
         session_name: s("/session_name"),
         window,
         compact_off: false,
@@ -158,6 +186,12 @@ pub fn from_value(v: &Value) -> Usage {
         ctx_used,
         five_h: limit("five_hour"),
         seven_d: limit("seven_day"),
+        spend: limit("spend_limit").map(|limit| Spend {
+            limit,
+            used_usd: f("/rate_limits/spend_limit/used_usd"),
+            limit_usd: f("/rate_limits/spend_limit/limit_usd"),
+            period: s("/rate_limits/spend_limit/period"),
+        }),
         cost_usd: f("/cost/total_cost_usd"),
         duration_ms: u("/cost/total_duration_ms"),
         api_duration_ms: u("/cost/total_api_duration_ms"),
@@ -165,6 +199,7 @@ pub fn from_value(v: &Value) -> Usage {
         lines_removed: u("/cost/total_lines_removed"),
         effort: s("/effort/level"),
         fast: v.pointer("/fast_mode").and_then(Value::as_bool) == Some(true),
+        thinking: v.pointer("/thinking/enabled").and_then(Value::as_bool) == Some(true),
         worktree: s("/workspace/git_worktree").or_else(|| s("/worktree/name")),
         cache: v
             .pointer("/prompt_cache")
@@ -175,6 +210,7 @@ pub fn from_value(v: &Value) -> Usage {
                     .pointer("/prompt_cache/caching_observed")
                     .and_then(Value::as_bool)
                     == Some(true),
+                hit: f("/prompt_cache/hit_ratio"),
                 expires_at: u("/prompt_cache/expires_at"),
                 last_miss_at: u("/prompt_cache/last_miss_at"),
                 last_miss: s("/prompt_cache/last_miss_cause/causes/0"),
@@ -302,18 +338,35 @@ mod tests {
         let c = |v| from_value(&v).cache;
         assert_eq!(
             c(
-                json!({"prompt_cache": {"warm": true, "caching_observed": true, "expires_at": 1793920160,
+                json!({"prompt_cache": {"warm": true, "caching_observed": true, "hit_ratio": 0.91, "expires_at": 1793920160,
                 "last_miss_at": null, "last_miss_cause": {"causes": ["ttl_expired_1h"]}}})
             ),
             Some(CacheState {
                 warm: true,
                 observed: true,
+                hit: Some(0.91),
                 expires_at: Some(1793920160),
                 last_miss_at: None,
                 last_miss: Some("ttl_expired_1h".into())
             })
         );
         assert_eq!(c(json!({})), None);
+    }
+
+    #[test]
+    fn spend_limit() {
+        // The documented example (code.claude.com/docs/en/statusline).
+        let u = from_value(
+            &json!({"rate_limits": {"spend_limit": {"used_percentage": 62.8,
+            "resets_at": 1740787200, "used_usd": 314.12, "limit_usd": 500, "period": "monthly"}}}),
+        );
+        let s = u.spend.unwrap();
+        assert_eq!((s.limit.pct, s.limit.resets_at), (62.8, 1740787200));
+        assert_eq!(s.dollars().as_deref(), Some("$314/$500"));
+        assert_eq!(s.period.as_deref(), Some("monthly"));
+        let bare = from_value(&json!({"rate_limits": {"spend_limit": {"used_percentage": 104.0}}}));
+        assert_eq!(bare.spend.unwrap().dollars(), None);
+        assert_eq!(from_value(&json!({"rate_limits": {}})).spend, None);
     }
 
     #[test]

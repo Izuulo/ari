@@ -28,6 +28,7 @@ fn timeline(i: &Input, a: &Agent) -> Vec<Row> {
         Call(&'a crate::state::CallRec),
         Msg(&'a crate::state::Msg),
         Compact(&'a str),
+        Model(&'a str),
     }
     let mut ev: Vec<(u64, u8, E)> = a.recent.iter().map(|c| (c.t, 0, E::Call(c))).collect();
     ev.extend(
@@ -39,6 +40,11 @@ fn timeline(i: &Input, a: &Agent) -> Vec<Row> {
     // Compactions are main's: subagents keep their own context.
     if a.id == "main" {
         ev.extend(i.st.compactions.iter().map(|(t, k)| (*t, 2, E::Compact(k))));
+        ev.extend(
+            i.st.model_switches
+                .iter()
+                .map(|(t, m)| (*t, 3, E::Model(m))),
+        );
     }
     ev.sort_by_key(|e| (e.0, e.1));
     let mut out = vec![];
@@ -74,6 +80,7 @@ fn timeline(i: &Input, a: &Agent) -> Vec<Row> {
                 ));
             }
             E::Compact(k) => out.push((format!("{when}⟲ compacted ({k})"), warn(), None)),
+            E::Model(m) => out.push((format!("{when}model {m}"), dim(), None)),
         }
     }
     out
@@ -698,8 +705,16 @@ mod tests {
             .extend([call(10_000, "one.rs"), call(50_000, "three.rs")]);
         st.agents[1].recent.push_back(call(20_000, "kid.rs"));
         st.compactions.push_back((30_000, "auto".into()));
+        st.model_switches
+            .push_back((40_000, "opus-5-6 → haiku-5-5".into()));
         let out = show(&st, &Default::default(), 0, 0);
-        let order = ["one.rs", "⟲ compacted (auto)", "three.rs"].map(|s| row(&out, s));
+        let order = [
+            "one.rs",
+            "⟲ compacted (auto)",
+            "model opus-5-6 → haiku-5-5",
+            "three.rs",
+        ]
+        .map(|s| row(&out, s));
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
         let out = show(&st, &Default::default(), 1, 0);
         assert!(!out.iter().any(|l| l.contains("compacted")), "{out:#?}");

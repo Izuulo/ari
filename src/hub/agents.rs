@@ -66,6 +66,8 @@ pub(crate) fn state_text(i: &Input, a: &Agent) -> (String, Style) {
         )
     } else if i.st.compacting(a, i.now) {
         return ("⟲ compacting".into(), warn());
+    } else if let Some(t) = a.idle {
+        format!("idle {}", age(i.now.saturating_sub(t)))
     } else if g == "?" {
         "stale".into()
     } else if g == "↻" {

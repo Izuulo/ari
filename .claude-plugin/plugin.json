@@ -6,5 +6,6 @@
   "homepage": "https://github.com/Izuulo/ari",
   "repository": "https://github.com/Izuulo/ari",
   "license": "MIT",
-  "keywords": ["statusline", "tui", "monitoring"]
+  "keywords": ["statusline", "tui", "monitoring"],
+  "hooks": ["./hooks/since-2.1.89.json", "./hooks/since-2.1.251.json", "./hooks/since-2.1.335.json"]
 }

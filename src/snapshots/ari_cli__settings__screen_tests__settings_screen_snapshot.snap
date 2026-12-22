@@ -41,7 +41,7 @@ expression: to_plain(&out)
    ~4t · turns to compact    on                 │
    ↺ · time to limit reset   on                 │
    ▲ · when 7d runs out      on                 │
- PANEL                                          │
-   task checklist            on                 │
-   agents · subagents        on                 │
+ MORE FOR THE STATUSLINE                        │
+   model                     off                │
+   effort level              off                │
  ↑↓ move · ←→ change · ⏎ change or type · d default · esc back

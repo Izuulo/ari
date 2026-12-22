@@ -2,6 +2,7 @@
 //! Fetched off the draw thread (`gh` talks to the network), at most every `EVERY`.
 
 use serde::Deserialize;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -89,6 +90,30 @@ pub fn fetch(cwd: &str) -> Option<Git> {
     .and_then(|s| serde_json::from_str(&s).ok())
     .unwrap_or_default();
     Some(g)
+}
+
+/// The branch `dir` is on, or a short hash when detached, read from `.git/HEAD`: the statusline
+/// can't wait for git.
+pub fn head(dir: &Path) -> Option<String> {
+    let dot = dir
+        .ancestors()
+        .map(|d| d.join(".git"))
+        .find(|p| p.exists())?;
+    // Worktrees and submodules have a file here: `gitdir: <path>`.
+    let git = if dot.is_file() {
+        let text = std::fs::read_to_string(&dot).ok()?;
+        dot.parent()?.join(text.strip_prefix("gitdir:")?.trim())
+    } else {
+        dot
+    };
+    let head = std::fs::read_to_string(git.join("HEAD")).ok()?;
+    let head = head.trim();
+    match head.strip_prefix("ref: ") {
+        // A reftable repo keeps this stand-in; the real one takes git to read.
+        Some("refs/heads/.invalid") => None,
+        Some(r) => Some(r.strip_prefix("refs/heads/").unwrap_or(r).into()),
+        None => head.get(..7).map(String::from),
+    }
 }
 
 fn parse_status(s: &str) -> Git {
@@ -185,6 +210,35 @@ impl Watcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn head_reads_the_branch_without_git() {
+        let d = std::env::temp_dir().join(format!("ari-head-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let put = |p: &str, text: &str| {
+            let p = d.join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        std::fs::create_dir_all(d.join("repo/src/deep")).unwrap();
+        put("repo/.git/HEAD", "ref: refs/heads/feat/x\n");
+        let at = |p: &str| head(&d.join(p));
+        assert_eq!(at("repo").as_deref(), Some("feat/x"));
+        assert_eq!(at("repo/src/deep").as_deref(), Some("feat/x"));
+        put("repo/.git/worktrees/w/HEAD", "ref: refs/heads/wt\n");
+        put("w/.git", "gitdir: ../repo/.git/worktrees/w\n");
+        assert_eq!(at("w").as_deref(), Some("wt"));
+        put(
+            "repo/.git/HEAD",
+            "85063d0c1c1f8f7a5d6b0d8a1c2e3f4a5b6c7d8e\n",
+        );
+        assert_eq!(at("repo").as_deref(), Some("85063d0"));
+        put("repo/.git/HEAD", "ref: refs/heads/.invalid\n");
+        assert_eq!(at("repo"), None);
+        put("bad/.git", "nonsense");
+        assert_eq!(at("bad"), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn status_branch_ahead_dirty() {

@@ -117,6 +117,14 @@ fn codex_wired_or_not() {
     );
     let l = line(&text, "dsh");
     assert!(l.contains("not found") && !l.contains('✗'), "{text}");
+
+    // Hooks written before ARI used every event it uses now.
+    let mut old: serde_json::Value =
+        serde_json::from_str(&ari_cli::setup::codex_add(None).unwrap()).unwrap();
+    old["hooks"].as_object_mut().unwrap().remove("Interrupt");
+    write(d.join(".codex/hooks.json"), &old.to_string());
+    let (_, text) = doctor(&d, true);
+    assert!(line(&text, "codex").contains("from an older ARI"), "{text}");
 }
 
 #[test]

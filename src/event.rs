@@ -347,6 +347,20 @@ pub fn normalize(raw: &Value, t: u64) -> Option<Event> {
                 ..Default::default()
             });
         }
+        "Interrupt" => {
+            ev.kind = owned("source");
+            ev.msg = owned("reason");
+        }
+        "PermissionDenied" => ev.msg = line("reason"),
+        "PostModelSwitch" => {
+            ev.kind = owned("source");
+            let id = |k| s(k).map(crate::tokens::short_model);
+            ev.msg = id("from_model")
+                .zip(id("to_model"))
+                .filter(|(from, to)| from != to)
+                .map(|(from, to)| truncate(&format!("{from} → {to}"), 80));
+        }
+        "TeammateIdle" => ev.name = s("teammate_name").map(|v| truncate(v, 40)),
         _ => {}
     }
     // Post events only: a command denied at the prompt never ran.
@@ -1189,6 +1203,49 @@ mod tests {
             json!({"hook_event_name":"PreToolUse","tool_name":"mcp__github__create_issue","tool_input":{}}),
         );
         assert_eq!(mcp.act.as_deref(), Some("github: create_issue"));
+    }
+
+    #[test]
+    fn interrupts_denials_switches_and_idle_teammates() {
+        // The documented payloads (code.claude.com/docs/en/hooks), Claude Code 2.1.354.
+        let i = n(
+            json!({"hook_event_name": "Interrupt", "permission_mode": "default",
+            "source": "user", "reason": "stop", "via": "terminal"}),
+        );
+        assert_eq!(
+            (i.kind.as_deref(), i.msg.as_deref()),
+            (Some("user"), Some("stop"))
+        );
+        // Codex sends no source or reason.
+        let c =
+            n(json!({"hook_event_name": "Interrupt", "turn_id": "t1", "model": "gpt-5.5-codex"}));
+        assert_eq!((c.e.as_str(), c.kind, c.msg), ("Interrupt", None, None));
+        let d = n(
+            json!({"hook_event_name": "PermissionDenied", "permission_mode": "auto",
+            "tool_name": "Bash", "tool_input": {"command": "rm -rf /tmp/build"},
+            "tool_use_id": "toolu_01", "reason": "[Irreversible Local Destruction]"}),
+        );
+        assert_eq!(d.act.as_deref(), Some("$ rm -rf /tmp/build"));
+        assert_eq!(d.id.as_deref(), Some("toolu_01"));
+        assert_eq!(d.msg.as_deref(), Some("[Irreversible Local Destruction]"));
+        assert_eq!(d.risk, None, "it never ran");
+        let switch = |from: &str, to: &str| {
+            n(
+                json!({"hook_event_name": "PostModelSwitch", "source": "auto",
+                "from_model": from, "to_model": to}),
+            )
+            .msg
+        };
+        assert_eq!(
+            switch("claude-opus-5-6", "claude-haiku-5-5-20261001").as_deref(),
+            Some("opus-5-6 → haiku-5-5")
+        );
+        assert_eq!(switch("claude-opus-5-6", "claude-opus-5-6[1m]"), None);
+        let t = n(
+            json!({"hook_event_name": "TeammateIdle", "teammate_name": "researcher",
+            "team_name": "session-a1b2c3d4"}),
+        );
+        assert_eq!((t.name.as_deref(), t.a), (Some("researcher"), None));
     }
 
     #[test]

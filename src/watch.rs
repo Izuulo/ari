@@ -724,6 +724,7 @@ fn all_entries(root: &Path, cfg: &config::Config, now: u64) -> Vec<Entry> {
         row_cfg.ascii = false;
         // The list is sorted by verdict and splits it off the row below.
         row_cfg.hide.retain(|h| h != "verdict");
+        row_cfg.show.clear();
         row_cfg
             .hide
             .extend(["5h", "7d", "ctx", "cost", "tokens"].map(String::from));

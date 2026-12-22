@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Twelve new statusline items**, all off until you add them with `show = [...]` or on the settings screen: `model`, `effort`, `fast`, `thinking`, `mode`, `folder`, `branch`, `pr`, `lines`, `time`, `cache` and `spend`. They sit at the end of the row. Nobody's row changes on upgrade.
+- **Spend limit.** If your organization sets one, the panel's usage section shows it, with dollars and period when Claude Code sends them.
+- **Interrupting is noticed at once.** Pressing Esc now reads IDLE straight away instead of staying ON TRACK (Claude Code 2.1.335 or later, and Codex).
+- **Calls auto mode refuses** no longer look like they're still running. The panel's session section counts them and the hub's timeline gives the reason. The timeline also marks model switches, and an idle teammate shows as idle instead of running or stale.
+- Fixed: tokens spent by workflow agents weren't counted. A session that uses workflows will show a higher total.
+- **Codex 0.179.0.** Context % now matches Codex's own (it leaves out 12k of prompt and tools), the 5h and 7d limits are told apart by their length instead of their order, and ARI listens for interrupts. **Run `ari setup` again, then `/hooks` in Codex** to approve the changed hooks; `ari doctor` reminds you. Checked against Codex's source and sample data, not a live session.
 - **A switch for everything in the statusline.** The verdict, `⟲ redo` and `⚠ test changes` can be hidden like the rest, and so can the details inside an item: `stuck_tokens`, `compact_forecast`, `resets` and `week_warning`. All on by default; `hide` works as before. With everything off ARI prints no row, only your chained statusline.
 - **Every setting is on the settings screen.** `⏎` on a chained command, the ntfy URL or a model's price opens it for typing; chained commands can be added and removed there, and the chain timeout has a row. A value ARI can't use is refused with the reason and nothing is written.
 - **Context knows about auto-compact.** Every context number (statusline, panel, hub, zoom, `--all`) is measured against the window the session compacts at, usually 400k on a 1M model, so the screens agree and none reads over 100%. The panel and zoom say where it compacts (`compacts at ~367k (92%)`), the statusline shows `ctx ⟲ compacting` while it runs, and a session with auto-compact off says so.

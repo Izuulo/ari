@@ -1184,6 +1184,14 @@ fn agents(st: &State, x: &Extras, c: &Ctx, view: View, now: u64) -> Vec<Row> {
                     ),
                 },
             ),
+            AgentStatus::Idle => (
+                c.dim("◌"),
+                format!(
+                    "idle {}{}",
+                    age(now.saturating_sub(a.idle.unwrap_or(a.last_t))),
+                    tok(&a.id).unwrap_or_default()
+                ),
+            ),
             AgentStatus::Stale => (
                 c.span("?", Style::new().fg(Color::Yellow)),
                 format!(
@@ -1373,7 +1381,10 @@ fn errors(st: &State, c: &Ctx, view: View, now: u64) -> Vec<Row> {
 fn meter(name: &str, pct: Option<f64>, tail: String, cfg: &Config, c: &Ctx) -> Option<Row> {
     let p = pct?;
     let label = format!(" {p:.0}%{tail}");
-    let n = c.inner.saturating_sub(4 + label.width()).min(20);
+    let n = c
+        .inner
+        .saturating_sub(name.width().max(4) + label.width())
+        .min(20);
     Some(vec![
         Span::raw(format!("{name:<4}")),
         c.span(cells(p / 100.0, n, '▰', '▱'), level(p, cfg)),
@@ -1524,6 +1535,15 @@ fn usage(st: &State, u: &Usage, x: &Extras, cfg: &Config, c: &Ctx, now: u64) -> 
         cfg,
         c,
     ));
+    if let Some(s) = &u.spend {
+        let mut tail = String::new();
+        for part in [s.dollars(), s.period.clone()].into_iter().flatten() {
+            tail += if tail.is_empty() { "  " } else { " " };
+            tail += &part;
+        }
+        tail += &lim(Some(s.limit)).unwrap_or_default();
+        rows.extend(meter("spend ", Some(s.limit.pct), tail, cfg, c));
+    }
     rows
 }
 
@@ -1544,6 +1564,30 @@ fn risky_row(st: &State, c: &Ctx, now: u64) -> Option<Row> {
     Some(vec![c.span(s, warn)])
 }
 
+pub(crate) const BYPASS: &str = "bypass permissions";
+
+/// The permission mode in words; `None` for the default one.
+pub(crate) fn mode_label(st: &State) -> Option<String> {
+    Some(match st.permission_mode.as_deref()? {
+        "default" => return None,
+        "bypassPermissions" => BYPASS.into(),
+        "plan" => "plan mode".into(),
+        "acceptEdits" => "accept edits".into(),
+        "auto" => "auto mode".into(),
+        "dontAsk" => "don't-ask mode".into(),
+        other => other.to_string(),
+    })
+}
+
+/// `PR #14 approved`. GitLab writes merge requests as !N, GitHub PRs as #N.
+pub(crate) fn pr_label(pr: &crate::usage::Pr) -> String {
+    let (label, sign) = if pr.mr { ("MR", '!') } else { ("PR", '#') };
+    let state = pr.review_state.as_deref().unwrap_or("").replace('_', " ");
+    format!("{label} {sign}{} {state}", pr.number)
+        .trim_end()
+        .into()
+}
+
 fn badges(st: &State, u: &Usage, c: &Ctx) -> Option<Row> {
     let mut parts: Vec<Span<'static>> = Vec::new();
     parts.extend(u.model.clone().map(|m| c.dim(m)));
@@ -1551,35 +1595,21 @@ fn badges(st: &State, u: &Usage, c: &Ctx) -> Option<Row> {
     if u.fast {
         parts.push(c.dim("fast"));
     }
-    match st.permission_mode.as_deref() {
-        None | Some("default") => {}
-        Some("bypassPermissions") => parts.push(c.span(
-            "bypass permissions",
-            Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
-        )),
-        Some(m) => parts.push(c.dim(match m {
-            "plan" => "plan mode".into(),
-            "acceptEdits" => "accept edits".into(),
-            "auto" => "auto mode".into(),
-            "dontAsk" => "don't-ask mode".into(),
-            other => other.to_string(),
-        })),
+    match mode_label(st) {
+        Some(m) if m == BYPASS => {
+            parts.push(c.span(m, Style::new().fg(Color::Red).add_modifier(Modifier::BOLD)))
+        }
+        m => parts.extend(m.map(|m| c.dim(m))),
     }
     parts.extend(u.worktree.as_ref().map(|w| c.dim(format!("⎇ {w}"))));
     if let Some(pr) = &u.pr {
-        // GitLab writes merge requests as !N, GitHub PRs as #N.
-        let (label, sign) = if pr.mr { ("MR", '!') } else { ("PR", '#') };
-        let mut text = format!("{label} {sign}{}", pr.number);
-        let mut style = Style::new();
-        if let Some(state) = &pr.review_state {
-            text += &format!(" {}", state.replace('_', " "));
-            style = match state.as_str() {
-                "approved" => Style::new().fg(Color::Green),
-                "changes_requested" => Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
-                _ => Style::new().add_modifier(Modifier::DIM),
-            };
-        }
-        parts.push(c.span(text, style));
+        let style = match pr.review_state.as_deref() {
+            None => Style::new(),
+            Some("approved") => Style::new().fg(Color::Green),
+            Some("changes_requested") => Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
+            Some(_) => Style::new().add_modifier(Modifier::DIM),
+        };
+        parts.push(c.span(pr_label(pr), style));
     }
     if let (Some(a), Some(r)) = (u.lines_added, u.lines_removed)
         && a + r > 0
@@ -1703,6 +1733,13 @@ fn session(st: &State, u: &Usage, x: &Extras, cfg: &Config, c: &Ctx, now: u64) -
             row.push(c.dim(format!(" last {} runs", runs.len())));
         }
         rows.push(row);
+    }
+    if st.denied > 0 {
+        let last = st.last_denied.as_deref().unwrap_or("a call");
+        rows.push(vec![
+            c.dim("denied  "),
+            Span::raw(format!("{} by auto mode · last: {last}", st.denied)),
+        ]);
     }
     let wall = u
         .duration_ms
@@ -2287,6 +2324,43 @@ pub(crate) mod tests {
             (1_000, 10.0, 1.0),
             (20 * min, 20.0, 2.0),
         ]));
+    }
+
+    #[test]
+    fn spend_limit_and_denied_calls() {
+        let mut st = State {
+            first_t: 1,
+            denied: 2,
+            last_denied: Some("$ rm -rf /tmp/build".into()),
+            ..Default::default()
+        };
+        let mut u = Usage {
+            spend: Some(crate::usage::Spend {
+                limit: Limit {
+                    pct: 104.0,
+                    resets_at: 0,
+                },
+                used_usd: Some(520.0),
+                limit_usd: Some(500.0),
+                period: Some("monthly".into()),
+            }),
+            ..Default::default()
+        };
+        let text = render(&st, &u, View::default(), 80, 40);
+        assert!(text.contains(" 104%  $520/$500 monthly"), "{text}");
+        assert!(
+            text.contains("denied  2 by auto mode · last: $ rm -rf /tmp/build"),
+            "{text}"
+        );
+        for l in text.lines() {
+            assert_eq!(l.width(), 80, "{l}");
+        }
+        (st.denied, u.spend) = (0, None);
+        let text = render(&st, &u, View::default(), 80, 40);
+        assert!(
+            !text.contains("spend") && !text.contains("denied"),
+            "{text}"
+        );
     }
 
     fn render_x(st: &State, x: &Extras, w: u16, h: u16) -> String {

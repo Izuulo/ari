@@ -37,6 +37,12 @@ fn own_row(input: &[u8], cfg: &config::Config) -> String {
     let u = usage::read(&raw);
     let now = hook::now_ms();
     let mut x = bar::Extras::default();
+    if cfg.shows("branch") {
+        x.branch = u
+            .cwd
+            .as_deref()
+            .and_then(|d| crate::git::head(std::path::Path::new(d)));
+    }
     let st = session_dir(&u)
         .map(|dir| {
             let root = paths::state_root();

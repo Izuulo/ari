@@ -163,7 +163,7 @@ use ari_cli::setup::{
 };
 use serde_json::{Value, json};
 
-const CODEX_EVENTS: [&str; 11] = [
+const CODEX_EVENTS: [&str; 12] = [
     "SessionStart",
     "SessionEnd",
     "UserPromptSubmit",
@@ -175,6 +175,7 @@ const CODEX_EVENTS: [&str; 11] = [
     "Stop",
     "SubagentStart",
     "SubagentStop",
+    "Interrupt",
 ];
 const DSH_EVENTS: [&str; 7] = [
     "SessionStart",
@@ -243,12 +244,12 @@ fn codex_add_keeps_user_hooks() {
     got.sort();
     want.sort();
     assert_eq!(got, want);
-    assert_eq!(entries(hooks).len(), 12);
+    assert_eq!(entries(hooks).len(), 13);
     // A missing or empty file starts fresh.
     for fresh in [None, Some(""), Some(" \n")] {
         assert_eq!(
             ours(&v(&codex_add(fresh).unwrap())["hooks"], "codex").len(),
-            11
+            12
         );
     }
 }
@@ -433,7 +434,7 @@ fn codex_only_machine_setup_and_uninstall() {
             "codex"
         )
         .len(),
-        11
+        12
     );
     assert!(
         !d.join(".claude").exists(),

@@ -30,6 +30,8 @@ pub struct Extras {
     pub samples: Vec<crate::burn::Sample>,
     /// The session's app; a label shows for any but Claude Code.
     pub app: crate::app::App,
+    /// The branch the session's folder is on (statusline only, when shown).
+    pub branch: Option<String>,
     /// The session repo's branch, commits and PRs (panel only, fetched in the background).
     pub git: Option<crate::git::Git>,
     /// `ari hub --all`: each live session's repo, in place of `git`.
@@ -232,6 +234,70 @@ pub fn stuck_tokens(st: &State, x: &Extras, repeats: u8) -> Option<u64> {
     crate::burn::tokens_since(&x.samples, s.since).filter(|&n| n > 0)
 }
 
+/// The items that are off by default, in row order.
+fn extras(
+    st: &State,
+    u: &Usage,
+    x: &Extras,
+    cfg: &Config,
+    now_ms: u64,
+    color: bool,
+) -> Vec<String> {
+    let known = |s: &Option<String>| s.clone().filter(|s| !s.is_empty());
+    let on = |b: bool, s: &str| b.then(|| s.to_string());
+    let text = |id: &str| -> Option<String> {
+        match id {
+            "model" => known(&u.model),
+            "effort" => known(&u.effort),
+            "fast" => on(u.fast, "fast"),
+            // `now` already says `thinking` between tools.
+            "thinking" => on(u.thinking, "thinking on"),
+            "mode" => crate::panel::mode_label(st).map(|m| {
+                let code = if m == crate::panel::BYPASS {
+                    "1;31"
+                } else {
+                    "0"
+                };
+                paint(color && code != "0", code, &m)
+            }),
+            "folder" => known(&u.cwd).map(|d| crate::panel::tilde(&d)),
+            // The settings preview has the panel's git section instead.
+            "branch" => known(&x.branch)
+                .or_else(|| known(&x.git.as_ref().map(|g| g.branch.clone())))
+                .map(|b| format!("⎇ {}", crate::event::truncate(&b, 32))),
+            "pr" => u.pr.as_ref().map(|pr| {
+                let code = match pr.review_state.as_deref() {
+                    Some("approved") => "32",
+                    Some("changes_requested") => "1;31",
+                    _ => return crate::panel::pr_label(pr),
+                };
+                paint(color, code, &crate::panel::pr_label(pr))
+            }),
+            "lines" => u
+                .lines_added
+                .zip(u.lines_removed)
+                .filter(|(a, r)| a + r > 0)
+                .map(|(a, r)| format!("+{a} −{r}")),
+            "time" => u.duration_ms.map(crate::panel::dur),
+            "cache" => u
+                .cache
+                .as_ref()
+                .and_then(|c| c.hit)
+                .map(|h| format!("cache {:.0}%", h * 100.0)),
+            "spend" => u.spend.as_ref().map(|s| {
+                let dollars = s.dollars().map(|d| format!(" {d}")).unwrap_or_default();
+                limit("spend", Some(s.limit), now_ms, cfg, color) + &dollars
+            }),
+            _ => None,
+        }
+    };
+    crate::config::SEGMENTS
+        .iter()
+        .filter(|s| !s.on && cfg.shows(s.id))
+        .filter_map(|s| text(s.id))
+        .collect()
+}
+
 pub fn render(
     st: &State,
     u: &Usage,
@@ -395,6 +461,7 @@ pub fn render(
     {
         segs.push(format!("{} tok", fmt_tokens(total)));
     }
+    segs.extend(extras(st, u, x, cfg, now_ms, color));
 
     let sep = paint(color, "2", " │ ");
     let width = match (cfg.max_width, width) {
@@ -617,8 +684,9 @@ mod tests {
             render(&st, &u, &x, &cfg, NOW, 1_000, false)
         };
         let all = row(&[]);
-        assert_eq!(marks.len(), crate::config::SEGMENTS.len());
-        for seg in &crate::config::SEGMENTS {
+        let on = || crate::config::SEGMENTS.iter().filter(|s| s.on);
+        assert_eq!(marks.len(), on().count());
+        for seg in on() {
             let out = row(&[seg.id]);
             for (id, mark) in marks {
                 assert!(all.contains(mark), "{mark} in {all}");
@@ -630,6 +698,81 @@ mod tests {
         let every: Vec<&str> = marks.iter().map(|m| m.0).collect();
         assert_eq!(row(&every), "");
         assert_eq!(row(&["verdict"]).split(" │ ").next(), Some("⟲ redo ×3"));
+    }
+
+    #[test]
+    fn show_adds_items_at_the_end() {
+        let (mut st, mut u) = sample();
+        st.permission_mode = Some("auto".into());
+        u.model = Some("Opus 5.6".into());
+        u.effort = Some("xhigh".into());
+        u.fast = true;
+        u.thinking = true;
+        u.cwd = Some("/srv/ari/src".into());
+        u.pr = Some(crate::usage::Pr {
+            number: 64,
+            review_state: Some("approved".into()),
+            mr: false,
+        });
+        (u.lines_added, u.lines_removed) = (Some(156), Some(23));
+        u.duration_ms = Some(5_520_000);
+        u.cache = Some(crate::usage::CacheState {
+            hit: Some(0.973),
+            ..Default::default()
+        });
+        u.spend = Some(crate::usage::Spend {
+            limit: Limit {
+                pct: 62.8,
+                resets_at: NOW / 1000 + 9 * 86_400 + 60,
+            },
+            used_usd: Some(314.12),
+            limit_usd: Some(500.0),
+            period: Some("monthly".into()),
+        });
+        let x = Extras {
+            branch: Some("main".into()),
+            ..Default::default()
+        };
+        let row = |u: &Usage, show: &[&str], hide: &[&str]| {
+            let ids = |l: &[&str]| l.iter().map(|s| s.to_string()).collect();
+            let cfg = Config {
+                show: ids(show),
+                hide: ids(hide),
+                ..Config::default()
+            };
+            render(&st, u, &x, &cfg, NOW, 1_000, false)
+        };
+        let marks = [
+            ("model", "Opus 5.6"),
+            ("effort", "xhigh"),
+            ("fast", "fast"),
+            ("thinking", "thinking on"),
+            ("mode", "auto mode"),
+            ("folder", "/srv/ari/src"),
+            ("branch", "⎇ main"),
+            ("pr", "PR #64 approved"),
+            ("lines", "+156 −23"),
+            ("time", "1h32m"),
+            ("cache", "cache 97%"),
+            ("spend", "spend 63% ↺9d $314/$500"),
+        ];
+        let off = || crate::config::SEGMENTS.iter().filter(|s| !s.on);
+        assert!(off().map(|s| s.id).eq(marks.iter().map(|m| m.0)));
+        let base = row(&u, &[], &[]);
+        for (id, mark) in marks {
+            assert_eq!(row(&u, &[id], &[]), format!("{base} │ {mark}"));
+            assert_eq!(row(&u, &[id], &[id]), base, "hide wins over show");
+            if !["mode", "branch"].contains(&id) {
+                assert_eq!(row(&sample().1, &[id], &[]), base, "{id} unknown");
+            }
+        }
+        let all: Vec<&str> = marks.iter().map(|m| m.0).collect();
+        let texts: Vec<&str> = marks.iter().map(|m| m.1).collect();
+        assert_eq!(
+            row(&u, &all, &[]),
+            format!("{base} │ {}", texts.join(" │ "))
+        );
+        assert!(row(&u, &["spend"], &["resets"]).ends_with("spend 63% $314/$500"));
     }
 
     #[test]
