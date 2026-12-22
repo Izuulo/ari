@@ -8,7 +8,7 @@ use std::path::Path;
 pub const STALE_MS: u64 = 300_000;
 const RECENT: usize = 10;
 const MAX_ERRORS: usize = 100;
-const CACHE_VERSION: u32 = 18;
+const CACHE_VERSION: u32 = 20;
 const CALLS: usize = 30;
 const STUCK_WINDOW: usize = 10;
 const RECENT_CALLS: usize = 40;
@@ -26,6 +26,8 @@ pub const TEST_FLAGS: usize = 20;
 const RISKY_KEEP: usize = 20;
 const FILE_EDITS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 const READS: [&str; 3] = ["Read", "Grep", "Glob"];
+/// The longest a compaction counts as still running.
+const COMPACTING_MS: u64 = 10 * 60_000;
 /// Repeats of earlier work after a compaction that count as redoing it.
 const REDO_MIN: u32 = 3;
 /// Main's successful work calls remembered for redo detection.
@@ -141,6 +143,14 @@ pub struct State {
     pub test_flags: VecDeque<TestFlag>,
     /// Risky commands that ran, oldest first.
     pub risky: VecDeque<Risky>,
+    /// The last turn was interrupted; cleared when the next one starts.
+    pub interrupted: bool,
+    /// Calls auto mode refused, all agents.
+    pub denied: u32,
+    /// The latest refused call, as its activity text.
+    pub last_denied: Option<String>,
+    /// Model changes: (time, `opus-5-6 → haiku-5-5`), oldest first.
+    pub model_switches: VecDeque<(u64, String)>,
     pub quality: Quality,
 }
 
@@ -354,8 +364,13 @@ pub struct Agent {
     pub lane: VecDeque<(u64, u16)>,
     /// Files it edited, by path as shown.
     pub files: BTreeMap<String, FileRec>,
-    /// Its context window when known (`ari hub --all` sets each session's); else the session's.
-    pub ctx_size: Option<u64>,
+    /// `ari hub --all` only: its context window, since sessions differ.
+    #[serde(skip)]
+    pub window: Option<crate::window::Window>,
+    /// Its compaction's start; `None` once it finished or the agent did anything else.
+    pub compacting: Option<u64>,
+    /// A teammate that went idle, and when; cleared by its next event.
+    pub idle: Option<u64>,
     /// `ari hub --all` only: a session's lead carries (turn active, verdict) of its session.
     #[serde(skip)]
     pub session: Option<(bool, Verdict)>,
@@ -493,6 +508,8 @@ impl Verdict {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentStatus {
     Running,
+    /// A teammate that finished its turn and waits for a message.
+    Idle,
     Done,
     Stale,
 }
@@ -503,7 +520,9 @@ impl State {
             self.first_t = ev.t;
         }
         self.last_t = self.last_t.max(ev.t);
-        if ev.pm.is_some() && ev.a.is_none() {
+        // A teammate's own news can come without its id; it says nothing about main.
+        let teammate = ev.e == "TeammateIdle";
+        if ev.pm.is_some() && ev.a.is_none() && !teammate {
             self.permission_mode.clone_from(&ev.pm);
         }
         if self.agents.is_empty() {
@@ -538,6 +557,16 @@ impl State {
         ) && let Some(a) = self.agents.iter_mut().find(|a| a.id == aid)
         {
             a.waiting = None;
+        }
+        // PreCompact can come long before the compaction, with the agent working on meanwhile.
+        if !matches!(ev.e.as_str(), "PreCompact" | "Notification")
+            && !teammate
+            && let Some(a) = self.agents.iter_mut().find(|a| a.id == aid)
+        {
+            a.compacting = None;
+        }
+        if !teammate && let Some(a) = self.agents.iter_mut().find(|a| a.id == aid) {
+            a.idle = None;
         }
         match ev.e.as_str() {
             "UserPromptSubmit" => {
@@ -583,7 +612,10 @@ impl State {
             }
             "PreToolUse" => {
                 self.needs_you = None;
-                self.start_turn();
+                // A subagent working on doesn't bring back a turn you interrupted.
+                if aid == "main" || !self.interrupted {
+                    self.start_turn();
+                }
                 let a = self.agent_mut(aid, ev);
                 a.calls += 1;
                 a.running_since = Some(ev.t);
@@ -755,7 +787,14 @@ impl State {
                     );
                 }
             }
+            // Subagents compact too; the rest of these is about main's context.
+            "PreCompact" | "PostCompact" if aid != "main" => {
+                if ev.e == "PreCompact" {
+                    self.agent_mut(aid, ev).compacting = Some(ev.t);
+                }
+            }
             "PreCompact" => {
+                self.agents[0].compacting = Some(ev.t);
                 self.compacted_at = Some(ev.t);
                 self.compactions
                     .push_back((ev.t, ev.kind.clone().unwrap_or_else(|| "auto".into())));
@@ -764,7 +803,10 @@ impl State {
                 }
                 self.open_redo(ev.t);
             }
-            "PostCompact" => self.open_redo(ev.t),
+            "PostCompact" => {
+                self.compacted_at = Some(ev.t);
+                self.open_redo(ev.t);
+            }
             "Stop" => {
                 self.needs_you = None;
                 for e in self
@@ -835,6 +877,67 @@ impl State {
                     ..Default::default()
                 });
             }
+            // Esc runs this instead of Stop. Whether subagents end too isn't documented, so they
+            // keep their own state. After a Stop there's no turn left to end.
+            "Interrupt" if self.turn_active => {
+                self.needs_you = None;
+                self.interrupted = true;
+                self.end_turn(ev.t, true);
+                self.turn_active = false;
+                self.time.idle_since.get_or_insert(ev.t);
+                // Esc closes whatever prompt was open, a subagent's included.
+                for a in &mut self.agents {
+                    a.waiting = None;
+                }
+                let main = &mut self.agents[0];
+                main.act = None;
+                main.running_since = None;
+            }
+            // Auto mode refused the call: it had a PreToolUse and gets no Post event.
+            "PermissionDenied" => {
+                self.denied += 1;
+                self.last_denied.clone_from(&ev.act);
+                let a = self.agent_mut(aid, ev);
+                a.running_since = None;
+                a.waiting = None;
+                let open = a.recent.iter_mut().rev().find(|r| {
+                    let same = match &ev.id {
+                        Some(_) => r.id == ev.id,
+                        None => Some(&r.tool) == ev.tool.as_ref(),
+                    };
+                    same && r.ok.is_none()
+                });
+                if let Some(r) = open {
+                    r.ok = Some(false);
+                    let why = ev.msg.as_deref().unwrap_or("no reason given");
+                    r.msg = Some(format!("denied by auto mode · {why}"));
+                }
+            }
+            "PostModelSwitch" => {
+                // Resuming puts the saved model back; nobody switched.
+                if let Some(m) = ev
+                    .msg
+                    .clone()
+                    .filter(|_| ev.kind.as_deref() != Some("resume"))
+                {
+                    self.model_switches.push_back((ev.t, m));
+                    if self.model_switches.len() > 20 {
+                        self.model_switches.pop_front();
+                    }
+                }
+            }
+            "TeammateIdle" => {
+                let named = self.agents.iter_mut().find(|a| match (&ev.a, &ev.name) {
+                    (Some(id), _) => a.id == *id,
+                    (None, Some(_)) => a.name == ev.name && !a.done,
+                    _ => false,
+                });
+                if let Some(a) = named {
+                    a.idle = Some(ev.t);
+                    a.compacting = None;
+                    a.running_since = None;
+                }
+            }
             "TaskCreated" | "TaskCompleted" => self.update_tasks(ev),
             "SessionStart" => {
                 self.ended = false;
@@ -868,6 +971,7 @@ impl State {
 
     fn start_turn(&mut self) {
         self.turn_active = true;
+        self.interrupted = false;
         self.ended = false;
     }
 
@@ -1188,6 +1292,9 @@ impl State {
         if self.turn_failed {
             return Verdict::Blocked;
         }
+        if !self.turn_active && self.interrupted {
+            return Verdict::Idle;
+        }
         if !self.turn_active {
             // Ended right after a failure that never got fixed: Claude gave up on it.
             if let Some((false, sig)) = &self.last_main_result
@@ -1217,6 +1324,12 @@ impl State {
             return Verdict::Retrying;
         }
         Verdict::OnTrack
+    }
+
+    /// Is this agent compacting right now? A compaction cut short leaves no event, so it ages out.
+    pub fn compacting(&self, a: &Agent, now: u64) -> bool {
+        a.compacting
+            .is_some_and(|t| now.saturating_sub(t) < COMPACTING_MS)
     }
 
     fn open_redo(&mut self, t: u64) {
@@ -1424,6 +1537,8 @@ impl State {
     pub fn agent_status(&self, a: &Agent, now: u64) -> AgentStatus {
         if a.done {
             AgentStatus::Done
+        } else if a.idle.is_some() {
+            AgentStatus::Idle
         } else if a.id != "main" && a.session.is_none() && now.saturating_sub(a.last_t) > STALE_MS {
             AgentStatus::Stale
         } else {
@@ -1955,6 +2070,209 @@ mod tests {
             }
         );
     }
+    fn denied(id: &str) -> Event {
+        Event {
+            tool: Some("Bash".into()),
+            id: Some(id.into()),
+            act: Some("$ rm -rf x".into()),
+            msg: Some("[Irreversible Local Destruction]".into()),
+            ..at(3, "PermissionDenied", None)
+        }
+    }
+    fn begun() -> State {
+        let mut st = State::default();
+        st.apply(&Event {
+            msg: Some("go".into()),
+            ..at(1, "UserPromptSubmit", None)
+        });
+        st.apply(&Event {
+            tool: Some("Bash".into()),
+            id: Some("c1".into()),
+            ..at(2, "PreToolUse", None)
+        });
+        st
+    }
+
+    #[test]
+    fn an_interrupt_ends_the_turn_at_once() {
+        let mut st = begun();
+        st.apply(&at(2, "SubagentStart", Some("a1")));
+        assert_eq!(st.verdict(), Verdict::OnTrack);
+        st.apply(&at(3, "Interrupt", None));
+        assert_eq!(st.verdict(), Verdict::Idle, "not DONE: it was cut short");
+        assert_eq!(st.tool_running(&st.agents[0], 9), None);
+        assert_eq!(st.turn_log.back().unwrap().end, Some(3));
+        assert!(!st.agents[1].done, "subagents speak for themselves");
+        // The interrupted call's own event may come after it, and so may a Stop.
+        st.apply(&Event {
+            tool: Some("Bash".into()),
+            id: Some("c1".into()),
+            kind: Some("interrupt".into()),
+            ok: Some(false),
+            ..at(4, "PostToolUseFailure", None)
+        });
+        assert_eq!(st.verdict(), Verdict::Idle);
+        st.apply(&at(5, "Stop", None));
+        assert_eq!(st.verdict(), Verdict::Idle);
+        st.apply(&Event {
+            msg: Some("again".into()),
+            ..at(6, "UserPromptSubmit", None)
+        });
+        assert_eq!(st.verdict(), Verdict::OnTrack);
+        st.apply(&at(7, "Stop", None));
+        st.apply(&at(8, "Interrupt", None));
+        assert_eq!(st.verdict(), Verdict::Done, "that turn had finished");
+    }
+
+    #[test]
+    fn an_interrupt_answers_the_permission_prompt() {
+        let mut st = begun();
+        st.apply(&at(3, "PermissionRequest", None));
+        assert_eq!(st.verdict(), Verdict::NeedsYou);
+        st.apply(&at(4, "Interrupt", None));
+        assert_eq!(st.verdict(), Verdict::Idle);
+    }
+
+    #[test]
+    fn a_subagent_working_on_does_not_undo_an_interrupt() {
+        let mut st = begun();
+        st.apply(&at(2, "SubagentStart", Some("a1")));
+        st.apply(&at(3, "Interrupt", None));
+        for (t, e) in [(4, "PreToolUse"), (5, "PostToolUse"), (6, "SubagentStop")] {
+            st.apply(&Event {
+                tool: Some("Read".into()),
+                ok: Some(true),
+                ..at(t, e, Some("a1"))
+            });
+            assert_eq!(st.verdict(), Verdict::Idle, "after {e}");
+        }
+        assert!(st.agents[1].done);
+        st.apply(&Event {
+            tool: Some("Read".into()),
+            ..at(7, "PreToolUse", None)
+        });
+        assert_eq!(st.verdict(), Verdict::OnTrack, "main itself went on");
+    }
+
+    #[test]
+    fn an_interrupt_closes_a_subagents_prompt_too() {
+        let mut st = begun();
+        st.apply(&at(2, "SubagentStart", Some("a1")));
+        st.apply(&at(3, "PermissionRequest", Some("a1")));
+        assert_eq!(st.verdict(), Verdict::NeedsYou);
+        st.apply(&at(4, "Interrupt", None));
+        assert_eq!(st.verdict(), Verdict::Idle);
+    }
+
+    #[test]
+    fn an_idle_teammate_says_nothing_about_main() {
+        let mut st = begun();
+        st.permission_mode = Some("auto".into());
+        st.apply(&at(3, "PreCompact", None));
+        for t in [2, 4] {
+            st.apply(&spawn(t, "s", Some("researcher"), "Explore"));
+            let id = format!("a{t}");
+            st.apply(&Event {
+                at: Some("Explore".into()),
+                ..at(t, "SubagentStart", Some(&id))
+            });
+        }
+        // Spawning is main at work, which ends a compaction; start one again.
+        st.apply(&at(5, "PreCompact", None));
+        st.apply(&at(5, "SubagentStop", Some("a2")));
+        st.apply(&Event {
+            name: Some("researcher".into()),
+            pm: Some("default".into()),
+            ..at(6, "TeammateIdle", None)
+        });
+        assert!(st.compacting(&st.agents[0], 7));
+        assert_eq!(st.permission_mode.as_deref(), Some("auto"));
+        // Two went by that name; the finished one can't go idle.
+        assert_eq!(st.agent_status(&st.agents[1], 7), AgentStatus::Done);
+        assert_eq!(st.agent_status(&st.agents[2], 7), AgentStatus::Idle);
+    }
+
+    #[test]
+    fn a_denied_call_is_over() {
+        let mut st = begun();
+        assert!(st.tool_running(&st.agents[0], 9).is_some());
+        st.apply(&denied("c1"));
+        assert_eq!(st.tool_running(&st.agents[0], 9), None);
+        let r = st.agents[0].recent.back().unwrap();
+        assert_eq!(r.ok, Some(false));
+        assert_eq!(
+            r.msg.as_deref(),
+            Some("denied by auto mode · [Irreversible Local Destruction]")
+        );
+        assert_eq!(
+            (st.denied, st.last_denied.as_deref()),
+            (1, Some("$ rm -rf x"))
+        );
+        assert_eq!(st.open_errors(), 0, "a refusal isn't a failure");
+        assert_eq!(st.verdict(), Verdict::OnTrack);
+        // Parallel calls: only the refused one ends.
+        for id in ["c2", "c3"] {
+            st.apply(&Event {
+                tool: Some("Bash".into()),
+                id: Some(id.into()),
+                ..at(4, "PreToolUse", None)
+            });
+        }
+        st.apply(&denied("c2"));
+        let open: Vec<_> = st.agents[0].recent.iter().map(|r| r.ok).collect();
+        assert_eq!(open, [Some(false), Some(false), None]);
+        assert_eq!(st.denied, 2);
+    }
+
+    #[test]
+    fn model_switches_are_kept_but_not_a_resume() {
+        let mut st = begun();
+        let switch = |kind: &str| Event {
+            kind: Some(kind.into()),
+            msg: Some("opus-5-6 → haiku-5-5".into()),
+            ..at(3, "PostModelSwitch", None)
+        };
+        st.apply(&switch("resume"));
+        assert!(st.model_switches.is_empty());
+        st.apply(&switch("auto"));
+        assert_eq!(st.model_switches, [(3, "opus-5-6 → haiku-5-5".to_string())]);
+    }
+
+    #[test]
+    fn an_idle_teammate_is_neither_running_nor_stale() {
+        let mut st = begun();
+        st.apply(&spawn(2, "s1", Some("researcher"), "Explore"));
+        st.apply(&Event {
+            at: Some("Explore".into()),
+            ..at(3, "SubagentStart", Some("a1"))
+        });
+        assert_eq!(st.running_agents(4), 1);
+        let idle = |a: Option<&str>| Event {
+            name: Some("researcher".into()),
+            ..at(5, "TeammateIdle", a)
+        };
+        for id in [None, Some("a1")] {
+            st.apply(&idle(id));
+            let later = 5 + 2 * STALE_MS;
+            assert_eq!(st.agent_status(&st.agents[1], later), AgentStatus::Idle);
+            assert_eq!(st.running_agents(6), 0);
+            st.apply(&Event {
+                tool: Some("Read".into()),
+                ..at(7, "PreToolUse", Some("a1"))
+            });
+            assert_eq!(st.running_agents(8), 1, "a message woke it");
+        }
+        for name in [Some("nobody".to_string()), None] {
+            st.agents[1].name = None;
+            st.apply(&Event {
+                name,
+                ..at(9, "TeammateIdle", None)
+            });
+            assert_eq!(st.agents.len(), 2, "an unknown name adds no agent");
+            assert_eq!(st.running_agents(9), 1, "and idles nobody");
+        }
+    }
+
     fn ev(e: &str) -> Event {
         Event {
             t: 1_000,
@@ -2587,6 +2905,44 @@ mod tests {
         );
         std::fs::write(dir.join("state.json"), stale).unwrap();
         assert_eq!(load_session(&dir).turns, 1);
+    }
+
+    #[test]
+    fn a_subagents_compaction_is_not_mains() {
+        let mut s = State::default();
+        for ev in [
+            at(10, "UserPromptSubmit", None),
+            at(20, "SubagentStart", Some("a1")),
+            at(30, "PreCompact", Some("a1")),
+        ] {
+            s.apply(&ev);
+        }
+        let (main, sub) = (s.agents[0].clone(), s.agents[1].clone());
+        assert!(s.compacting(&sub, 40) && !s.compacting(&main, 40));
+        s.apply(&at(50, "PostCompact", Some("a1")));
+        assert_eq!(s.agents[1].compacting, None);
+        assert_eq!((s.compacted_at, s.compactions.len()), (None, 0));
+        assert!(s.redo.is_none());
+    }
+
+    #[test]
+    fn compacting_ends_with_anything_the_agent_does_next() {
+        for next in ["PostCompact", "PreToolUse", "UserPromptSubmit", "Stop"] {
+            let mut s = State::default();
+            s.apply(&at(10, "UserPromptSubmit", None));
+            s.apply(&at(20, "SubagentStart", Some("a1")));
+            s.apply(&at(30, "PreCompact", None));
+            s.apply(&at(31, "PostToolUse", Some("a1")));
+            s.apply(&at(32, "Notification", None));
+            assert!(s.compacting(&s.agents[0], 40), "another agent's event");
+            s.apply(&at(60, next, None));
+            assert!(!s.compacting(&s.agents[0], 60), "{next}");
+        }
+        let mut s = State::default();
+        s.apply(&at(10, "PreCompact", None));
+        assert!(!s.compacting(&s.agents[0], 10 + COMPACTING_MS), "ages out");
+        s.apply(&at(90, "PostCompact", None));
+        assert_eq!(s.compacted_at, Some(90), "the drop is when it finished");
     }
 
     #[test]

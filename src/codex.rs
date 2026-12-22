@@ -8,6 +8,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 const TAIL: u64 = 256 * 1024;
+const DAY_MIN: u64 = 24 * 60;
 
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct Tail {
@@ -66,22 +67,38 @@ pub fn usage(path: &Path) -> Usage {
         return Usage::default();
     };
     let used = t.last.as_ref().and_then(|l| l["total_tokens"].as_u64());
-    let limit = |k: &str| {
-        let w = t.rate_limits.as_ref()?.get(k)?;
-        Some(Limit {
-            pct: w["used_percent"].as_f64()?,
-            resets_at: w["resets_at"].as_u64().unwrap_or(0),
+    // Codex sends up to two limits in either order; their length says which is which.
+    let limit = |weekly: bool| {
+        let r = t.rate_limits.as_ref()?;
+        ["primary", "secondary"].iter().find_map(|k| {
+            let w = r.get(k)?;
+            let long = w["window_minutes"]
+                .as_u64()
+                .map_or(*k == "secondary", |m| m >= DAY_MIN);
+            let pct = w["used_percent"].as_f64().filter(|_| long == weekly)?;
+            Some(Limit {
+                pct,
+                resets_at: w["resets_at"].as_u64().unwrap_or(0),
+            })
         })
     };
+    let window = t.window.filter(|w| *w > 0);
     Usage {
         model: t.model.clone(),
         ctx_used: used,
         ctx_size: t.window,
-        ctx_pct: used
-            .zip(t.window.filter(|w| *w > 0))
-            .map(|(u, w)| u as f64 / w as f64 * 100.0),
-        five_h: limit("primary"),
-        seven_d: limit("secondary"),
+        ctx_pct: used.zip(window).map(|(used, size)| {
+            let app = crate::app::App::Codex;
+            let w = crate::window::Window {
+                size,
+                app,
+                off: false,
+            };
+            w.pct(used)
+        }),
+        window,
+        five_h: limit(false),
+        seven_d: limit(true),
         ..Default::default()
     }
 }
@@ -130,7 +147,8 @@ mod tests {
     #[test]
     fn usage_from_rollout() {
         let u = usage(&fixture());
-        assert!((u.ctx_pct.unwrap() - 18.382).abs() < 0.01);
+        // Codex leaves 12k of prompt and tools out of both sides: 38k of 260k.
+        assert!((u.ctx_pct.unwrap() - 14.615).abs() < 0.01);
         assert_eq!((u.ctx_used, u.ctx_size), (Some(50000), Some(272000)));
         assert_eq!(u.five_h.unwrap().pct, 12.5);
         assert_eq!(u.seven_d.unwrap().resets_at, 1794400000);
@@ -142,6 +160,37 @@ mod tests {
             (15000, 30000, 5000, 50000)
         );
         assert_eq!(l.by_model["gpt-5.5-codex"].cache_read, 30000);
+    }
+
+    #[test]
+    fn limits_are_told_apart_by_their_length() {
+        let limits = |rl: Value| {
+            let d = tmp("limits");
+            let p = d.join("r.jsonl");
+            let line = serde_json::json!({"type": "event_msg",
+                "payload": {"type": "token_count", "info": null, "rate_limits": rl}});
+            std::fs::write(&p, format!("{line}\n")).unwrap();
+            let u = usage(&p);
+            let _ = std::fs::remove_dir_all(&d);
+            (u.five_h.map(|l| l.pct), u.seven_d.map(|l| l.pct))
+        };
+        let w = |pct: f64, m: u64| serde_json::json!({"used_percent": pct, "window_minutes": m, "resets_at": 9});
+        use serde_json::json;
+        let both = (Some(10.0), Some(60.0));
+        assert_eq!(
+            limits(json!({"primary": w(10.0, 300), "secondary": w(60.0, 10080)})),
+            both
+        );
+        assert_eq!(
+            limits(json!({"primary": w(60.0, 10080), "secondary": w(10.0, 300)})),
+            both
+        );
+        assert_eq!(
+            limits(json!({"primary": w(60.0, 10080), "secondary": null})),
+            (None, Some(60.0))
+        );
+        let old = json!({"primary": {"used_percent": 10.0}, "secondary": {"used_percent": 60.0}});
+        assert_eq!(limits(old), both, "no length: by position");
     }
 
     #[test]

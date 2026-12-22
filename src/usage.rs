@@ -13,13 +13,23 @@ pub struct Usage {
     pub project: Option<String>,
     /// The project folder's full path.
     pub dir: Option<String>,
+    /// Where the session's shell is now; `cd` moves it.
+    pub cwd: Option<String>,
     /// Claude Code's title for the session ("next milestone").
     pub session_name: Option<String>,
+    /// Percent of the auto-compact window in use, 100 at most.
     pub ctx_pct: Option<f64>,
+    /// The model's full window; the session may compact well before it.
     pub ctx_size: Option<u64>,
     pub ctx_used: Option<u64>,
+    /// The auto-compact window, when the payload says enough to tell.
+    pub window: Option<u64>,
+    /// Auto-compaction is switched off.
+    pub compact_off: bool,
     pub five_h: Option<Limit>,
     pub seven_d: Option<Limit>,
+    /// Only behind a Claude apps gateway with spend limits.
+    pub spend: Option<Spend>,
     pub cost_usd: Option<f64>,
     pub duration_ms: Option<u64>,
     pub api_duration_ms: Option<u64>,
@@ -29,6 +39,7 @@ pub struct Usage {
     pub pr: Option<Pr>,
     pub effort: Option<String>,
     pub fast: bool,
+    pub thinking: bool,
     pub worktree: Option<String>,
     /// Prompt-cache state; absent on older Claude Code.
     pub cache: Option<CacheState>,
@@ -41,6 +52,8 @@ pub struct Usage {
 #[serde(default)]
 pub struct CacheState {
     pub warm: bool,
+    /// Share of the main conversation's input read from the cache, 0 to 1.
+    pub hit: Option<f64>,
     /// Claude Code has seen caching happen (`caching_observed`).
     pub observed: bool,
     /// Unix epoch seconds.
@@ -67,6 +80,26 @@ pub struct Limit {
     pub resets_at: u64,
 }
 
+/// The organization's spend limit. The dollars and period may be missing.
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Spend {
+    /// Can pass 100.
+    pub limit: Limit,
+    pub used_usd: Option<f64>,
+    pub limit_usd: Option<f64>,
+    /// `daily`, `weekly` or `monthly`.
+    pub period: Option<String>,
+}
+
+impl Spend {
+    /// `$314/$500`, when both are known.
+    pub fn dollars(&self) -> Option<String> {
+        let (used, limit) = self.used_usd.zip(self.limit_usd)?;
+        Some(format!("${used:.0}/${limit:.0}"))
+    }
+}
+
 /// A session dir's `usage.json` (the last statusline payload); defaults when missing or broken.
 pub fn load(dir: &std::path::Path) -> Usage {
     let Ok(b) = std::fs::read(dir.join("usage.json")) else {
@@ -80,11 +113,28 @@ pub fn load(dir: &std::path::Path) -> Usage {
     };
     serde_json::from_slice(&b)
         .ok()
-        .map(|v| from_value(&v))
+        .map(|v| read(&v))
         .unwrap_or_default()
 }
 
+/// `from_value`, plus the one thing about the window the payload leaves out: whether
+/// auto-compaction is off.
+pub fn read(v: &Value) -> Usage {
+    parse(v, crate::window::auto_compact_off)
+}
+
+/// Claude Code 2.1.336 made `used_percentage` a share of the auto-compact window.
+fn pct_of_auto_window(version: &str) -> bool {
+    let mut n = version.split('.').map_while(|p| p.parse::<u32>().ok());
+    (n.next(), n.next(), n.next()) >= (Some(2), Some(1), Some(336))
+}
+
 pub fn from_value(v: &Value) -> Usage {
+    parse(v, |_| false)
+}
+
+/// `off`: is auto-compaction switched off for this project? Asked only when the numbers don't say.
+fn parse(v: &Value, off: impl Fn(Option<&std::path::Path>) -> bool) -> Usage {
     let s = |p: &str| v.pointer(p).and_then(Value::as_str).map(String::from);
     let f = |p: &str| v.pointer(p).and_then(Value::as_f64);
     let u = |p: &str| v.pointer(p).and_then(Value::as_u64);
@@ -94,9 +144,32 @@ pub fn from_value(v: &Value) -> Usage {
             resets_at: u(&format!("/rate_limits/{name}/resets_at")).unwrap_or(0),
         })
     };
+    let mut ctx_pct = f("/context_window/used_percentage");
+    let ctx_size = u("/context_window/context_window_size");
+    let ctx_used = u("/context_window/total_input_tokens");
+    let mut window = ctx_used
+        .zip(ctx_pct)
+        .and_then(|(n, pct)| crate::window::from_reading(n, pct, ctx_size));
     let dir = s("/workspace/project_dir")
         .or_else(|| s("/workspace/current_dir"))
         .or_else(|| s("/cwd"));
+    // A window smaller than the model's is proof that auto-compaction is on.
+    let proven = window.is_some() && window != ctx_size;
+    let compact_off =
+        !proven && ctx_size.is_some() && off(dir.as_deref().map(std::path::Path::new));
+    if compact_off {
+        window = ctx_size;
+    } else if !proven
+        // A resumed or forked session reports a percent of the full window until its first
+        // reply, which is also when `prompt_cache` appears.
+        && v.get("prompt_cache").is_none()
+        && s("/version").is_some_and(|v| pct_of_auto_window(&v))
+        && let Some((n, full)) = ctx_used.filter(|n| *n > 0).zip(ctx_size)
+    {
+        let w = crate::window::guess(s("/model/id").as_deref(), Some(full), n);
+        window = Some(w);
+        ctx_pct = Some(n as f64 * 100.0 / w as f64);
+    }
     Usage {
         app_limits: Vec::new(),
         session_id: s("/session_id"),
@@ -111,12 +184,21 @@ pub fn from_value(v: &Value) -> Usage {
                 .map(String::from)
         }),
         dir,
+        cwd: s("/workspace/current_dir").or_else(|| s("/cwd")),
         session_name: s("/session_name"),
-        ctx_pct: f("/context_window/used_percentage"),
-        ctx_size: u("/context_window/context_window_size"),
-        ctx_used: u("/context_window/total_input_tokens"),
+        window,
+        compact_off,
+        ctx_pct: ctx_pct.map(|p| p.min(100.0)),
+        ctx_size,
+        ctx_used,
         five_h: limit("five_hour"),
         seven_d: limit("seven_day"),
+        spend: limit("spend_limit").map(|limit| Spend {
+            limit,
+            used_usd: f("/rate_limits/spend_limit/used_usd"),
+            limit_usd: f("/rate_limits/spend_limit/limit_usd"),
+            period: s("/rate_limits/spend_limit/period"),
+        }),
         cost_usd: f("/cost/total_cost_usd"),
         duration_ms: u("/cost/total_duration_ms"),
         api_duration_ms: u("/cost/total_api_duration_ms"),
@@ -124,6 +206,7 @@ pub fn from_value(v: &Value) -> Usage {
         lines_removed: u("/cost/total_lines_removed"),
         effort: s("/effort/level"),
         fast: v.pointer("/fast_mode").and_then(Value::as_bool) == Some(true),
+        thinking: v.pointer("/thinking/enabled").and_then(Value::as_bool) == Some(true),
         worktree: s("/workspace/git_worktree").or_else(|| s("/worktree/name")),
         cache: v
             .pointer("/prompt_cache")
@@ -134,6 +217,7 @@ pub fn from_value(v: &Value) -> Usage {
                     .pointer("/prompt_cache/caching_observed")
                     .and_then(Value::as_bool)
                     == Some(true),
+                hit: f("/prompt_cache/hit_ratio"),
                 expires_at: u("/prompt_cache/expires_at"),
                 last_miss_at: u("/prompt_cache/last_miss_at"),
                 last_miss: s("/prompt_cache/last_miss_cause/causes/0"),
@@ -213,6 +297,73 @@ mod tests {
     }
 
     #[test]
+    fn the_window_is_where_it_compacts() {
+        // Claude Code 2.1.354 on a 1M model.
+        let at = |used: u64, pct: Value| {
+            from_value(&json!({"context_window": {"total_input_tokens": used,
+                "context_window_size": 1_000_000, "used_percentage": pct}}))
+        };
+        let u = at(159_950, json!(40));
+        assert_eq!((u.window, u.ctx_size), (Some(400_000), Some(1_000_000)));
+        assert_eq!(at(273_393, json!(27)).window, Some(1_000_000));
+        assert_eq!(at(0, Value::Null).window, None, "no reply yet");
+        assert_eq!(at(500_000, json!(125)).ctx_pct, Some(100.0));
+    }
+
+    #[test]
+    fn a_resumed_session_reads_the_same_before_its_first_reply() {
+        // A real resume: 23% before, 9% of the full window until the next reply.
+        let at = |version: &str, extra: Value| {
+            let mut v = json!({"version": version, "model": {"id": "claude-opus-5-5"},
+                "context_window": {"total_input_tokens": 93_128,
+                    "context_window_size": 1_000_000, "used_percentage": 9}});
+            v.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let u = from_value(&v);
+            (u.window, u.ctx_pct.map(f64::round))
+        };
+        let full = (Some(1_000_000), Some(9.0));
+        assert_eq!(at("2.1.352", json!({})), (Some(400_000), Some(23.0)));
+        assert_eq!(at("2.1.352", json!({"prompt_cache": {"warm": true}})), full);
+        assert_eq!(at("2.1.335", json!({})), full, "always of the full window");
+        assert_eq!(at("", json!({})), full);
+    }
+
+    #[test]
+    fn auto_compact_off_is_seen_before_the_first_reply_and_under_5_pct() {
+        let at = |used: u64, pct: u64, off: bool, cache: bool| {
+            let mut v = json!({"version": "2.1.354", "model": {"id": "claude-opus-5-6"},
+                "context_window": {"total_input_tokens": used,
+                    "context_window_size": 1_000_000, "used_percentage": pct}});
+            if cache {
+                v["prompt_cache"] = json!({"warm": true});
+            }
+            let u = parse(&v, |_| off);
+            (u.window, u.ctx_pct.map(f64::round), u.compact_off)
+        };
+        let full = |pct: f64| (Some(1_000_000), Some(pct), true);
+        assert_eq!(at(273_393, 27, true, false), full(27.0), "resumed");
+        assert_eq!(at(273_393, 27, true, true), full(27.0));
+        assert_eq!(
+            at(40_000, 4, true, true),
+            full(4.0),
+            "too little to tell from"
+        );
+        // On: a smaller window is proof by itself, so the settings aren't asked.
+        assert_eq!(
+            at(160_000, 40, true, true),
+            (Some(400_000), Some(40.0), false)
+        );
+        // On, resumed with little in it: 4% of the full window is 10% of the real one.
+        assert_eq!(
+            at(40_000, 4, false, false),
+            (Some(400_000), Some(10.0), false)
+        );
+        assert_eq!(at(12_000, 3, false, true), (None, Some(3.0), false));
+    }
+
+    #[test]
     fn repo_name_and_title() {
         let u = from_value(&json!({"session_name": "next milestone",
             "workspace": {"current_dir": "/x/sub", "project_dir": "/x", "repo": {"owner": "Izuulo", "name": "tankobon"}}}));
@@ -227,18 +378,35 @@ mod tests {
         let c = |v| from_value(&v).cache;
         assert_eq!(
             c(
-                json!({"prompt_cache": {"warm": true, "caching_observed": true, "expires_at": 1793920160,
+                json!({"prompt_cache": {"warm": true, "caching_observed": true, "hit_ratio": 0.91, "expires_at": 1793920160,
                 "last_miss_at": null, "last_miss_cause": {"causes": ["ttl_expired_1h"]}}})
             ),
             Some(CacheState {
                 warm: true,
                 observed: true,
+                hit: Some(0.91),
                 expires_at: Some(1793920160),
                 last_miss_at: None,
                 last_miss: Some("ttl_expired_1h".into())
             })
         );
         assert_eq!(c(json!({})), None);
+    }
+
+    #[test]
+    fn spend_limit() {
+        // The documented example (code.claude.com/docs/en/statusline).
+        let u = from_value(
+            &json!({"rate_limits": {"spend_limit": {"used_percentage": 62.8,
+            "resets_at": 1740787200, "used_usd": 314.12, "limit_usd": 500, "period": "monthly"}}}),
+        );
+        let s = u.spend.unwrap();
+        assert_eq!((s.limit.pct, s.limit.resets_at), (62.8, 1740787200));
+        assert_eq!(s.dollars().as_deref(), Some("$314/$500"));
+        assert_eq!(s.period.as_deref(), Some("monthly"));
+        let bare = from_value(&json!({"rate_limits": {"spend_limit": {"used_percentage": 104.0}}}));
+        assert_eq!(bare.spend.unwrap().dollars(), None);
+        assert_eq!(from_value(&json!({"rate_limits": {}})).spend, None);
     }
 
     #[test]

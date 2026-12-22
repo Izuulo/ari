@@ -2,6 +2,7 @@
 //! Chained statuslines print untouched; ARI adds its own row above or below.
 
 use crate::config::{self, Position};
+use crate::window::Window;
 use crate::{bar, burn, chain, hook, paths, state, tokens, usage};
 use serde_json::Value;
 use std::io::{Read, Write};
@@ -20,6 +21,8 @@ pub fn run() -> ! {
     let row = std::panic::catch_unwind(|| own_row(&input, &cfg)).unwrap_or_else(|_| "ARI".into());
     let mut lines = chained.join().unwrap_or_default();
     match cfg.position {
+        // Everything switched off: no blank row either.
+        _ if row.is_empty() => {}
         Position::Top => lines.insert(0, row.into_bytes()),
         Position::Bottom => lines.push(row.into_bytes()),
     }
@@ -31,9 +34,15 @@ pub fn run() -> ! {
 
 fn own_row(input: &[u8], cfg: &config::Config) -> String {
     let raw: Value = serde_json::from_slice(input).unwrap_or(Value::Null);
-    let u = usage::from_value(&raw);
+    let u = usage::read(&raw);
     let now = hook::now_ms();
     let mut x = bar::Extras::default();
+    if cfg.shows("branch") {
+        x.branch = u
+            .cwd
+            .as_deref()
+            .and_then(|d| crate::git::head(std::path::Path::new(d)));
+    }
     let st = session_dir(&u)
         .map(|dir| {
             let root = paths::state_root();
@@ -45,13 +54,14 @@ fn own_row(input: &[u8], cfg: &config::Config) -> String {
                 }
             }
             let st = state::load_session(&dir);
-            x.compacts_in = burn::forecast(&dir, &st, cfg);
             x.plan = state::plan_file(&st);
             if let Some(root) = &root {
                 x.conflicts = crate::conflicts::cached(root, &dir, now);
                 x.week_eta = burn::week_projection(&burn::load_week(root, now), u.seven_d, now);
             }
             x.tokens = Some(tokens::update_debounced(&dir, &st, &u));
+            let window = Window::of_session(&u, x.app, x.tokens.as_ref());
+            x.compacts_in = burn::forecast(&dir, &st, window.compacts_pct(cfg));
             if wrote {
                 let tok = x.tokens.as_ref().map(|t| t.total().total());
                 burn::record(&dir, &u, tok, now);

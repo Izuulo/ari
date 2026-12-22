@@ -26,19 +26,71 @@ pub const ROLES: [&str; 8] = [
     "muted",
     "bar",
 ];
-/// Statusline segments `hide` understands.
-pub const SEGMENTS: [&str; 11] = [
-    "conflicts",
-    "now",
-    "tasks",
-    "agents",
-    "errors",
-    "tests",
-    "ctx",
-    "5h",
-    "7d",
-    "cost",
-    "tokens",
+/// One switch for the statusline row.
+pub struct Segment {
+    pub id: &'static str,
+    pub label: &'static str,
+    /// A detail inside these items, gone when they are; empty for an item of its own.
+    pub of: &'static [&'static str],
+    /// Shown unless `hide` names it; the others only when `show` does.
+    pub on: bool,
+}
+
+const fn item(id: &'static str, label: &'static str) -> Segment {
+    Segment {
+        id,
+        label,
+        of: &[],
+        on: true,
+    }
+}
+
+const fn extra(id: &'static str, label: &'static str) -> Segment {
+    Segment {
+        on: false,
+        ..item(id, label)
+    }
+}
+
+const fn detail(id: &'static str, label: &'static str, of: &'static [&'static str]) -> Segment {
+    Segment {
+        of,
+        ..item(id, label)
+    }
+}
+
+/// Everything the statusline row can show, in row order: what `hide` and `show` understand.
+pub const SEGMENTS: [Segment; 30] = [
+    item("verdict", "verdict · how it's going"),
+    item("redo", "redo · repeated work"),
+    item("test_changes", "test changes · ⚠ flags"),
+    item("conflicts", "conflicts · file clashes"),
+    item("now", "now · current step"),
+    item("tasks", "tasks · task progress"),
+    item("agents", "agents · running count"),
+    item("errors", "errors · open errors"),
+    item("tests", "tests · test results"),
+    item("ctx", "ctx · context meter"),
+    item("5h", "5h · 5-hour limit"),
+    item("7d", "7d · weekly limit"),
+    item("cost", "cost · session cost"),
+    item("tokens", "tokens · token count"),
+    extra("model", "model"),
+    extra("effort", "effort level"),
+    extra("fast", "fast mode"),
+    extra("thinking", "thinking on"),
+    extra("mode", "permission mode"),
+    extra("folder", "folder · follows cd"),
+    extra("branch", "git branch"),
+    extra("pr", "pull request"),
+    extra("lines", "lines added, removed"),
+    extra("time", "session time"),
+    extra("cache", "cache hit rate"),
+    extra("spend", "spend limit"),
+    detail("stuck_tokens", "tokens spent while stuck", &["verdict"]),
+    detail("compact_forecast", "~4t · turns to compact", &["ctx"]),
+    detail("resets", "↺ · time to limit reset", &["5h", "7d", "spend"]),
+    detail("week_warning", "▲ · when 7d runs out", &["7d"]),
 ];
 /// Panel sections `hide_panel` understands (`tasks` is the checklist bar in the header).
 pub const SECTIONS: [&str; 8] = [
@@ -135,6 +187,8 @@ pub struct Config {
     pub theme: String,
     /// Statusline segments to leave out.
     pub hide: Vec<String>,
+    /// Statusline segments to add that are off by default.
+    pub show: Vec<String>,
     /// Panel sections to leave out.
     pub hide_panel: Vec<String>,
     pub face: bool,
@@ -170,14 +224,79 @@ pub struct Chain {
     pub timeout_ms: u64,
 }
 
+/// Where the session auto-compacts: worked out from its window, or a fixed % of it.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(try_from = "RawCompactAt", into = "RawCompactAt")]
+pub enum CompactAt {
+    #[default]
+    Auto,
+    Pct(u8),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum RawCompactAt {
+    Pct(u8),
+    Word(String),
+}
+
+impl TryFrom<RawCompactAt> for CompactAt {
+    type Error = String;
+    fn try_from(r: RawCompactAt) -> Result<Self, String> {
+        let pct = match &r {
+            RawCompactAt::Word(w) if w == "auto" => return Ok(CompactAt::Auto),
+            RawCompactAt::Pct(p) => Some(*p),
+            RawCompactAt::Word(w) => w.trim_end_matches([' ', '%']).trim().parse().ok(),
+        };
+        pct.filter(|p| (1..=100).contains(p))
+            .map(CompactAt::Pct)
+            .ok_or("compact_at must be \"auto\" or a percent from 1 to 100".into())
+    }
+}
+
+impl From<CompactAt> for RawCompactAt {
+    fn from(c: CompactAt) -> Self {
+        match c {
+            CompactAt::Pct(p) => RawCompactAt::Pct(p),
+            CompactAt::Auto => RawCompactAt::Word("auto".into()),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(default)]
+#[serde(from = "RawThresholds")]
 pub struct Thresholds {
     pub ctx_warn: u8,
     pub ctx_crit: u8,
     pub stuck_repeats: u8,
-    /// Context % where Claude Code auto-compacts, for the forecast.
-    pub compact_pct: u8,
+    pub compact_at: CompactAt,
+}
+
+/// `Thresholds` as files hold it, 0.4's `compact_pct` included.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawThresholds {
+    ctx_warn: Option<u8>,
+    ctx_crit: Option<u8>,
+    stuck_repeats: Option<u8>,
+    compact_at: Option<CompactAt>,
+    compact_pct: Option<u8>,
+}
+
+impl From<RawThresholds> for Thresholds {
+    fn from(r: RawThresholds) -> Self {
+        let d = Thresholds::default();
+        Thresholds {
+            ctx_warn: r.ctx_warn.unwrap_or(d.ctx_warn),
+            ctx_crit: r.ctx_crit.unwrap_or(d.ctx_crit),
+            stuck_repeats: r.stuck_repeats.unwrap_or(d.stuck_repeats),
+            // The settings screen saved every key, so 90, the old default, was rarely a choice.
+            compact_at: r.compact_at.unwrap_or(match r.compact_pct {
+                None | Some(90) => CompactAt::Auto,
+                Some(p) => CompactAt::Pct(p.clamp(1, 100)),
+            }),
+        }
+    }
 }
 
 /// Verdict ids `notify.on` accepts, in settings order.
@@ -214,6 +333,7 @@ impl Default for Config {
             position: Position::Top,
             theme: "default".into(),
             hide: Vec::new(),
+            show: Vec::new(),
             hide_panel: Vec::new(),
             face: false,
             bell: false,
@@ -247,7 +367,7 @@ impl Default for Thresholds {
             ctx_warn: 60,
             ctx_crit: 80,
             stuck_repeats: 3,
-            compact_pct: 90,
+            compact_at: CompactAt::Auto,
         }
     }
 }
@@ -261,6 +381,14 @@ impl Default for Notify {
                 .to_vec(),
             ntfy: String::new(),
         }
+    }
+}
+
+impl Config {
+    /// Is this statusline switch on?
+    pub fn shows(&self, id: &str) -> bool {
+        let on = SEGMENTS.iter().any(|s| s.id == id && s.on) || self.show.iter().any(|h| h == id);
+        on && !self.hide.iter().any(|h| h == id)
     }
 }
 
@@ -324,9 +452,11 @@ pub fn problems(cfg: &Config) -> Vec<String> {
             out.push(format!("{role}: can't read colour \"{value}\""));
         }
     }
-    for id in &cfg.hide {
-        if !SEGMENTS.contains(&id.as_str()) {
-            out.push(format!("hide: unknown segment \"{id}\""));
+    for (key, ids) in [("hide", &cfg.hide), ("show", &cfg.show)] {
+        for id in ids {
+            if !SEGMENTS.iter().any(|s| s.id == id) {
+                out.push(format!("{key}: unknown segment \"{id}\""));
+            }
         }
     }
     for id in &cfg.hide_panel {
@@ -351,6 +481,39 @@ pub fn problems(cfg: &Config) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_at_reads_auto_and_percents_and_refuses_the_rest() {
+        let at = |v: &str| {
+            toml::from_str::<Config>(&format!("[thresholds]\ncompact_at = {v}\n"))
+                .map(|c| c.thresholds.compact_at)
+                .map_err(|e| e.to_string())
+        };
+        assert_eq!(at("\"auto\""), Ok(CompactAt::Auto));
+        for p in ["85", "\"85\"", "\"85%\"", "\" 85 % \""] {
+            assert_eq!(at(p), Ok(CompactAt::Pct(85)), "{p}");
+        }
+        for bad in ["\"atuo\"", "\"\"", "0", "101", "\"300%\"", "true"] {
+            assert!(at(bad).is_err(), "{bad}");
+        }
+        assert!(
+            at("\"atuo\"")
+                .unwrap_err()
+                .contains("\"auto\" or a percent")
+        );
+    }
+
+    #[test]
+    fn readme_lists_every_statusline_switch() {
+        let readme = include_str!("../README.md");
+        let tables = readme.split("| `hide` id |").nth(1).unwrap();
+        let tables = tables.split("| Theme |").next().unwrap();
+        let (hide, show) = tables.split_once("| `show` id |").unwrap();
+        for s in &SEGMENTS {
+            let table = if s.on { hide } else { show };
+            assert!(table.contains(&format!("`{}`", s.id)), "{}", s.id);
+        }
+    }
 
     #[test]
     fn defaults() {
@@ -411,6 +574,30 @@ mod tests {
         v.bump(Surface::Hub);
         assert_eq!(v.get(Surface::Hub), Look::Calm);
         assert_eq!(v.get(Surface::Watch), Look::Full);
+    }
+
+    #[test]
+    fn compact_at_parses_and_takes_over_compact_pct() {
+        let at = |t: &str| parse(&format!("[thresholds]\n{t}\n")).thresholds.compact_at;
+        assert_eq!(parse("").thresholds.compact_at, CompactAt::Auto);
+        assert_eq!(at("compact_at = \"auto\""), CompactAt::Auto);
+        assert_eq!(at("compact_at = 85"), CompactAt::Pct(85));
+        assert_eq!(at("compact_pct = 90"), CompactAt::Auto, "the old default");
+        assert_eq!(at("compact_pct = 75"), CompactAt::Pct(75));
+        assert_eq!(
+            at("compact_pct = 75\ncompact_at = \"auto\""),
+            CompactAt::Auto
+        );
+        let c = parse("[thresholds]\nctx_warn = 50\ncompact_pct = 75\n");
+        assert_eq!((c.thresholds.ctx_warn, c.thresholds.ctx_crit), (50, 80));
+        let text = to_file_text(&c).unwrap();
+        assert!(text.contains("compact_at = 75"), "{text}");
+        assert!(!text.contains("compact_pct"), "{text}");
+        assert!(
+            to_file_text(&Config::default())
+                .unwrap()
+                .contains("compact_at = \"auto\"")
+        );
     }
 
     #[test]

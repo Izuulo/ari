@@ -147,10 +147,18 @@ fn codex() -> Check {
         .iter()
         .any(|c| c.contains("ari hook --agent codex"))
     {
-        pass(
-            "codex",
-            "wired (approve with /hooks if events don't arrive)",
-        )
+        if setup::codex_current(&text) {
+            pass(
+                "codex",
+                "wired (approve with /hooks if events don't arrive)",
+            )
+        } else {
+            problem(
+                "codex",
+                "hooks are from an older ARI, so some events don't arrive",
+                "ari setup, then /hooks in Codex to approve them again",
+            )
+        }
     } else {
         problem(
             "codex",

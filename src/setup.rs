@@ -602,7 +602,7 @@ fn uninstall_claude(yes: bool, purge: bool) -> Result<(), String> {
 // ── Codex and DeepSeek Harness hook files ───────────────────────────────────
 
 /// Codex `hooks.json` events (codex-rs/protocol/src/hooks.rs `HookEventsToml`).
-const CODEX_EVENTS: [&str; 11] = [
+const CODEX_EVENTS: [&str; 12] = [
     "SessionStart",
     "SessionEnd",
     "UserPromptSubmit",
@@ -614,6 +614,7 @@ const CODEX_EVENTS: [&str; 11] = [
     "Stop",
     "SubagentStart",
     "SubagentStop",
+    "Interrupt",
 ];
 /// The events dsh's Claude Code hooks bridge fires.
 const DSH_EVENTS: [&str; 7] = [
@@ -725,6 +726,11 @@ pub fn remove_hooks(existing: &str, app: App) -> Option<String> {
         !(list.is_empty() && before > 0)
     });
     removed.then(|| serde_json::to_string_pretty(&Value::Object(root)).unwrap_or_default() + "\n")
+}
+
+/// Does a Codex `hooks.json` have ARI on every event this version uses?
+pub fn codex_current(text: &str) -> bool {
+    codex_add(Some(text)).is_ok_and(|new| same_json(text, &new))
 }
 
 /// ARI's entries merged into a Codex `hooks.json`.

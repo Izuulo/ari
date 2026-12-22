@@ -146,15 +146,10 @@ pub fn compacts_in(
     (growth > 0.0).then(|| ((at_pct - now).max(0.0) / growth).round() as u32)
 }
 
-/// `compacts_in` for a session dir.
-pub fn forecast(dir: &Path, st: &crate::state::State, cfg: &crate::config::Config) -> Option<u32> {
+/// `compacts_in` for a session dir; `at_pct` is where it compacts, `None` when it never does.
+pub fn forecast(dir: &Path, st: &crate::state::State, at_pct: Option<f64>) -> Option<u32> {
     let prompts: Vec<u64> = st.prompts.iter().copied().collect();
-    compacts_in(
-        &recent(dir),
-        &prompts,
-        st.compacted_at,
-        cfg.thresholds.compact_pct as f64,
-    )
+    compacts_in(&recent(dir), &prompts, st.compacted_at, at_pct?)
 }
 
 /// Append the 7-day sample unless it repeats the last one within 10 minutes.

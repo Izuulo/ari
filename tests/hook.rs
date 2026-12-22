@@ -346,3 +346,46 @@ fn session_start_compacts_quality_history() {
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("\"s9\""));
 }
+
+/// An older Claude Code (2.1.100 and 2.1.250 do, 2.1.354 doesn't) refuses a whole hooks file over
+/// one event it doesn't know (DECISIONS D35), so newer events have files of their own, named after the version adding them.
+#[test]
+fn newer_events_stay_out_of_the_main_hooks_file() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let read = |p: &str| -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(root.join(p)).unwrap()).unwrap()
+    };
+    let events = |p: &str| -> Vec<String> {
+        let v = read(p);
+        let map = v["hooks"].as_object().unwrap();
+        for (e, groups) in map {
+            let cmd = &groups[0]["hooks"][0]["command"];
+            assert_eq!(
+                cmd, "command -v ari >/dev/null 2>&1 && ari hook || true",
+                "{e}"
+            );
+        }
+        map.keys().cloned().collect()
+    };
+    let main = events("hooks/hooks.json");
+    assert_eq!(main.len(), 17);
+    let newer = [
+        ("2.1.89", "PermissionDenied"),
+        ("2.1.251", "PostModelSwitch"),
+        ("2.1.335", "Interrupt"),
+    ];
+    let listed: Vec<String> = newer
+        .iter()
+        .map(|(v, _)| format!("./hooks/since-{v}.json"))
+        .collect();
+    assert_eq!(
+        read(".claude-plugin/plugin.json")["hooks"],
+        serde_json::json!(listed)
+    );
+    for ((v, e), path) in newer.iter().zip(&listed) {
+        assert_eq!(events(path), [*e], "{v}");
+        assert!(!main.contains(&e.to_string()), "{e}");
+    }
+    let files = std::fs::read_dir(root.join("hooks")).unwrap().count();
+    assert_eq!(files, 1 + newer.len(), "every file is listed");
+}

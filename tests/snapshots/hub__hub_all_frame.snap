@@ -1,18 +1,17 @@
 ---
 source: tests/hub.rs
-assertion_line: 70
-expression: "show_u(&st, &u, &x, now, HubView::default(), 168, 49)"
+expression: "show_u(&Config::default(), &st, &u, &x, now, HubView::default(), 168, 49)"
 ---
  ARI hub   all sessions · 2 sessions                                                                                                                              13:04 
  ✓ DONE │ ▰▰▰▰▰▰▰▰▰▰ 4/4 │ ✗ 0 │ ctx — │ 5h — │ 7d — │ 653k tok                                                                                                         
 ╭─ graph ──────────────────────────────────────────────────────────── 2 open · 6 agents · 2 links ─╮╭─ agents ─────────────────────────────────────────────────────────╮
 │                 ┏━ ✓ api ━━━━━━━━━━━ +2 sub ━┓    ╭─ ✓ web ─────────── +2 sub ─╮                 ││ agent       model   state          context                   tok │
-│                 ┃ haiku · ctx 17%            ┃    │ haiku · ctx 17%            │                 ││▸◆ api       haiku   ✓ done         ▰▰▱▱▱▱▱▱▱▱  17%          160k │
-│                 ┃ —                          ┃    │ —                          │                 ││ ├ checker   haiku   ✓ done 4s      ▰▱▱▱▱▱▱▱▱▱  11%           82k │
-│                 ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛    ╰────────────────────────────╯                 ││ └ writer    haiku   ✓ done 3s      ▰▱▱▱▱▱▱▱▱▱  11%           83k │
-│                                                                                                  ││ ◆ web       haiku   ✓ done         ▰▰▱▱▱▱▱▱▱▱  17%          160k │
-│                                                                                                  ││ ├ checker   haiku   ✓ done 4s      ▰▱▱▱▱▱▱▱▱▱  11%           82k │
-│                                                                                                  ││ └ writer    haiku   ✓ done 3s      ▰▱▱▱▱▱▱▱▱▱  11%           83k │
+│                 ┃ haiku · ctx 9%             ┃    │ haiku · ctx 9%             │                 ││▸◆ api       haiku   ✓ done         ▰▱▱▱▱▱▱▱▱▱   9%          160k │
+│                 ┃ —                          ┃    │ —                          │                 ││ ├ checker   haiku   ✓ done 4s      ▰▱▱▱▱▱▱▱▱▱   6%           82k │
+│                 ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛    ╰────────────────────────────╯                 ││ └ writer    haiku   ✓ done 3s      ▰▱▱▱▱▱▱▱▱▱   6%           83k │
+│                                                                                                  ││ ◆ web       haiku   ✓ done         ▰▱▱▱▱▱▱▱▱▱   9%          160k │
+│                                                                                                  ││ ├ checker   haiku   ✓ done 4s      ▰▱▱▱▱▱▱▱▱▱   6%           82k │
+│                                                                                                  ││ └ writer    haiku   ✓ done 3s      ▰▱▱▱▱▱▱▱▱▱   6%           83k │
 │                                                                                                  ││                                                                  │
 │                                                                                                  ││                                                                  │
 │                                                                                                  ││                                                                  │
@@ -28,7 +27,7 @@ expression: "show_u(&st, &u, &x, now, HubView::default(), 168, 49)"
 ┏━ ✓ api ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 22s ━┓╭─ ✓ web ──────────────────────────────────────────────────────────────────── 22s ─╮
 ┃ session · 7 calls · 160k tok                                                     ┃│ session · 7 calls · 160k tok                                                     │
 ┃ plan ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰ 2/2 tasks                                                   ┃│ plan ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰ 2/2 tasks                                                   │
-┃ ctx ▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ 17% 34k                                                 ┃│ ctx ▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ 17% 34k                                                 │
+┃ ctx ▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ 9% 34k                                                  ┃│ ctx ▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ 9% 34k                                                  │
 ┃ filled by messages 7.4k                                                          ┃│ filled by messages 7.4k                                                          │
 ┃┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┃│┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄│
 ┃ 19s ToolS ToolSearch                                                       ✓ .0s ┃│ 19s ToolS ToolSearch                                                       ✓ .0s │

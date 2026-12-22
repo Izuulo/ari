@@ -1,12 +1,17 @@
 //! `ari watch`: the full panel in a terminal pane.
 
+use crate::editor::{Editor, Press};
 use crate::hub::{self, Fit, HubView, Screen};
 use crate::panel::{self, View};
 use crate::sessions::{self, SessionInfo};
 use crate::state::{State, Verdict};
 use crate::usage::{self, Usage};
 use crate::{app, bar, burn, config, hook, paths, settings, state, theme, tokens};
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers,
+};
+use ratatui::crossterm::execute;
 use ratatui::layout::Alignment;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -39,6 +44,8 @@ struct App {
     /// Why config.toml couldn't be read (the last good config stays in use).
     cfg_error: Option<String>,
     settings_note: Option<String>,
+    /// The settings text row being typed into.
+    editor: Option<Editor>,
     view: View,
     dir: Option<PathBuf>,
     /// The watched session's app, read when its files change (not per frame).
@@ -106,22 +113,82 @@ impl App {
         let (Some(dir), Some(sel)) = (view.edit.take(), view.settings) else {
             return;
         };
+        // The row that was on screen: a reload can move the others.
+        let Some(item) = self.items().into_iter().nth(sel) else {
+            return;
+        };
         // A hand edit since the last frame must win over (or block) this save.
         self.reload_config();
         if self.cfg_error.is_some() {
             self.settings_note = Some("fix config.toml first (or delete it)".into());
             return;
         }
-        let Some(item) = settings::items().into_iter().nth(sel) else {
+        if !self.items().iter().any(|i| i.key == item.key) {
             return;
-        };
-        if dir == 0 {
-            settings::reset(&mut self.file, item.key);
-        } else {
-            settings::step(&mut self.file, item.key, dir);
         }
         self.settings_note = None;
+        if dir == 0 {
+            settings::reset(&mut self.file, &item.key);
+        } else if settings::is_text(&item.key) {
+            if dir > 0 {
+                let text = settings::text(&self.file, &item.key);
+                self.editor = Some(Editor::new(&item.key, &item.label, &text));
+                view.typing = true;
+            }
+            return;
+        } else {
+            settings::step(&mut self.file, &item.key, dir);
+        }
         self.save();
+    }
+
+    /// Feed the open editor; `⏎` checks and saves, and a refused value stays open to fix.
+    fn apply_typing(&mut self, view: &mut View, typed: Vec<Typed>) {
+        for t in typed {
+            let Some(e) = &mut self.editor else { break };
+            let press = match t {
+                Typed::Key(k) => e.press(k),
+                Typed::Paste(s) => {
+                    e.paste(&s);
+                    Press::More
+                }
+            };
+            self.settings_note = None;
+            if press == Press::Save {
+                let (key, was, text) = (e.key.clone(), e.was.clone(), e.text());
+                // A hand edit since the last frame must win over (or block) this save.
+                self.reload_config();
+                let saved = if self.cfg_error.is_some() {
+                    Err("fix config.toml first (or delete it)".into())
+                } else if settings::text(&self.file, &key) != was {
+                    Err("the file changed meanwhile; esc and try again".into())
+                } else {
+                    settings::set_text(&mut self.file, &key, &text)
+                };
+                if let Err(why) = saved {
+                    self.settings_note = Some(why);
+                    continue;
+                }
+                self.save();
+            }
+            if press != Press::More {
+                self.editor = None;
+            }
+        }
+        view.typing = self.editor.is_some();
+    }
+
+    /// The settings rows as things stand, with a price row per model the session used.
+    fn items(&self) -> Vec<settings::Item> {
+        settings::items(&self.file, &self.models())
+    }
+
+    fn models(&self) -> Vec<String> {
+        let t = self.x.tokens.as_ref().map(|t| t.total().by_model);
+        t.unwrap_or_default()
+            .into_keys()
+            .filter(|m| !m.starts_with('<') && m != "unknown")
+            .collect()
     }
 
     /// Advance the view of the screen on show (`v`), then save it.
@@ -217,7 +284,12 @@ impl App {
                 })
                 .flatten();
             self.x.samples = burn::recent(dir);
-            self.x.compacts_in = burn::forecast(dir, &self.st, &self.cfg);
+            let window = crate::window::Window::of_session(
+                &self.usage,
+                self.session_app,
+                self.x.tokens.as_ref(),
+            );
+            self.x.compacts_in = burn::forecast(dir, &self.st, window.compacts_pct(&self.cfg));
             self.x.plan = state::plan_file(&self.st);
             let id = dir.file_name().unwrap_or_default().to_string_lossy();
             let model = (self.usage.model.as_deref()).unwrap_or(self.session_app.as_str());
@@ -336,6 +408,8 @@ impl App {
             &settings::Screen {
                 cfg: &self.file,
                 sel,
+                models: &self.models(),
+                editor: self.editor.as_ref(),
                 path: &path,
                 error: self.cfg_error.as_deref(),
                 note: self.settings_note.as_deref(),
@@ -652,6 +726,9 @@ fn all_entries(root: &Path, cfg: &config::Config, now: u64) -> Vec<Entry> {
         let mut row_cfg = cfg.clone();
         row_cfg.max_width = 0;
         row_cfg.ascii = false;
+        // The list is sorted by verdict and splits it off the row below.
+        row_cfg.hide.retain(|h| h != "verdict");
+        row_cfg.show.clear();
         row_cfg
             .hide
             .extend(["5h", "7d", "ctx", "cost", "tokens"].map(String::from));
@@ -922,6 +999,7 @@ pub fn run(args: &[String]) -> ! {
         cfg_mtime: None,
         cfg_error: None,
         settings_note: None,
+        editor: None,
         view: View {
             hub: start_hub.then(HubView::default),
             ..Default::default()
@@ -967,11 +1045,13 @@ pub fn run(args: &[String]) -> ! {
 
     app.interactive = true;
     let first = app.view;
-    let result = run_tui(first, |view, tab, w, h| {
-        if tab {
+    let result = run_tui(first, |view, keys, w, h| {
+        if keys.tab {
             app.cycle();
         }
+        app.apply_typing(view, keys.typed);
         app.apply_edit(view);
+        view.settings = view.settings.map(|s| s.min(app.items().len() - 1));
         app.apply_look(view);
         if view.settings.is_none() {
             app.settings_note = None;
@@ -1017,12 +1097,12 @@ pub fn run(args: &[String]) -> ! {
 fn key(view: &mut View, code: KeyCode, list_len: Option<usize>, agents: Option<usize>) -> bool {
     // Settings sit over everything and keep every key while open.
     if let Some(sel) = view.settings {
-        let last = settings::items().len() - 1;
         match code {
             KeyCode::Char('q') => return true,
             KeyCode::Esc | KeyCode::Char('s') => view.settings = None,
             KeyCode::Up | KeyCode::Char('k') => view.settings = Some(sel.saturating_sub(1)),
-            KeyCode::Down | KeyCode::Char('j') => view.settings = Some((sel + 1).min(last)),
+            // The frame stops it at the last row, which only the config knows.
+            KeyCode::Down | KeyCode::Char('j') => view.settings = Some(sel + 1),
             KeyCode::Right | KeyCode::Char('l' | ' ') | KeyCode::Enter => view.edit = Some(1),
             KeyCode::Left | KeyCode::Char('h') => view.edit = Some(-1),
             KeyCode::Char('d') => view.edit = Some(0),
@@ -1144,14 +1224,30 @@ pub type Frame = (
     Option<usize>,
 );
 
+/// What was typed or pasted into a settings text row.
+pub enum Typed {
+    Key(KeyEvent),
+    Paste(String),
+}
+
+/// Key presses a frame handles itself.
+#[derive(Default)]
+pub struct Keys {
+    pub tab: bool,
+    pub typed: Vec<Typed>,
+}
+
 /// Own the terminal (alternate screen, raw mode, restored on exit or panic) and redraw
-/// until `q`. `frame(view, tab_pressed, width, height)` produces each frame.
+/// until `q`. `frame(view, keys, width, height)` produces each frame.
 pub fn run_tui(
     view: View,
-    mut frame: impl FnMut(&mut View, bool, u16, u16) -> Frame,
+    mut frame: impl FnMut(&mut View, Keys, u16, u16) -> Frame,
 ) -> std::io::Result<()> {
     let mut term = ratatui::init();
+    // A pasted newline must not press ⏎ for you.
+    let _ = execute!(std::io::stdout(), EnableBracketedPaste);
     let result = tui_loop(&mut term, view, &mut frame);
+    let _ = execute!(std::io::stdout(), DisableBracketedPaste);
     ratatui::restore();
     result
 }
@@ -1159,15 +1255,19 @@ pub fn run_tui(
 fn tui_loop(
     term: &mut ratatui::DefaultTerminal,
     mut view: View,
-    frame: &mut impl FnMut(&mut View, bool, u16, u16) -> Frame,
+    frame: &mut impl FnMut(&mut View, Keys, u16, u16) -> Frame,
 ) -> std::io::Result<()> {
-    let mut tab = false;
+    let mut keys = Keys::default();
     let mut list_len;
     let mut hub_agents;
     loop {
         let size = term.size()?;
-        let (lines, animating, align, n, agents) =
-            frame(&mut view, std::mem::take(&mut tab), size.width, size.height);
+        let (lines, animating, align, n, agents) = frame(
+            &mut view,
+            std::mem::take(&mut keys),
+            size.width,
+            size.height,
+        );
         list_len = n;
         hub_agents = agents;
         if let (Some(h), Some(a)) = (view.hub.as_mut(), agents) {
@@ -1181,17 +1281,21 @@ fn tui_loop(
         if !event::poll(if animating { FAST } else { SLOW })? {
             continue;
         }
-        if let Event::Key(k) = event::read()?
-            && k.kind == KeyEventKind::Press
-        {
-            if k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
-                return Ok(());
+        match event::read()? {
+            Event::Key(k) if k.kind == KeyEventKind::Press => {
+                if k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
+                    return Ok(());
+                }
+                if view.typing {
+                    keys.typed.push(Typed::Key(k));
+                } else if k.code == KeyCode::Tab {
+                    keys.tab = true;
+                } else if key(&mut view, k.code, list_len, hub_agents) {
+                    return Ok(());
+                }
             }
-            if k.code == KeyCode::Tab {
-                tab = true;
-            } else if key(&mut view, k.code, list_len, hub_agents) {
-                return Ok(());
-            }
+            Event::Paste(s) if view.typing => keys.typed.push(Typed::Paste(s)),
+            _ => {}
         }
     }
 }
@@ -1261,7 +1365,6 @@ mod key_tests {
 
     #[test]
     fn settings_keys() {
-        let last = crate::settings::items().len() - 1;
         let mut v = hub_view(Screen::Graph, 1);
         key(&mut v, KeyCode::Char('s'), None, Some(3));
         key(&mut v, KeyCode::Up, None, None);
@@ -1269,10 +1372,6 @@ mod key_tests {
         key(&mut v, KeyCode::Down, None, None);
         key(&mut v, KeyCode::Char('j'), None, None);
         assert_eq!(v.settings, Some(2));
-        for _ in 0..100 {
-            key(&mut v, KeyCode::Down, None, None);
-        }
-        assert_eq!(v.settings, Some(last));
         for (k, want) in [
             (KeyCode::Right, 1),
             (KeyCode::Char('l'), 1),
@@ -1604,6 +1703,7 @@ mod key_tests {
             cfg_mtime: None,
             cfg_error: None,
             settings_note: None,
+            editor: None,
             view: View::default(),
             dir: None,
             session_app: Default::default(),
@@ -1684,10 +1784,7 @@ mod key_tests {
     }
 
     fn edit(app: &mut App, key: &str, dir: i8) {
-        let i = crate::settings::items()
-            .iter()
-            .position(|it| it.key == key)
-            .unwrap();
+        let i = app.items().iter().position(|it| it.key == key).unwrap();
         let mut v = View {
             settings: Some(i),
             edit: Some(dir),
@@ -1707,6 +1804,89 @@ mod key_tests {
         assert!(app.file.face);
         edit(&mut app, "face", 0);
         assert!(!app.cfg.face);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn type_in(app: &mut App, key: &str, text: &str, end: KeyCode) -> View {
+        let i = app.items().iter().position(|it| it.key == key).unwrap();
+        let mut v = View {
+            settings: Some(i),
+            edit: Some(1),
+            ..View::default()
+        };
+        app.apply_edit(&mut v);
+        assert!(v.typing, "{key} opens the editor");
+        let clear = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
+        let mut typed = vec![Typed::Key(clear)];
+        typed.extend(text.chars().map(|c| Typed::Key(KeyCode::Char(c).into())));
+        typed.push(Typed::Key(end.into()));
+        app.apply_typing(&mut v, typed);
+        v
+    }
+
+    #[test]
+    fn typing_saves_cancels_and_refuses() {
+        let (mut app, root, p) = app_with_cfg("typing", None);
+        let v = type_in(&mut app, "chain.add", "sh q.sh", KeyCode::Enter);
+        assert!(!v.typing);
+        assert_eq!(config::load_from(&p).unwrap().chain.commands, ["sh q.sh"]);
+        let v = type_in(&mut app, "chain.0", "other", KeyCode::Esc);
+        assert!(!v.typing);
+        assert_eq!(app.cfg.chain.commands, ["sh q.sh"]);
+
+        let before = std::fs::read_to_string(&p).unwrap();
+        let mut v = type_in(&mut app, "notify.ntfy", "ftp://x", KeyCode::Enter);
+        assert!(v.typing, "stays open to fix");
+        assert!(app.settings_note.as_deref().unwrap().contains("http(s)"));
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), before);
+        app.apply_typing(&mut v, vec![Typed::Key(KeyCode::Esc.into())]);
+        assert!(!v.typing);
+
+        type_in(&mut app, "chain.0", "", KeyCode::Enter);
+        assert!(config::load_from(&p).unwrap().chain.commands.is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_key_press_acts_on_the_row_that_was_on_screen() {
+        let prices = "[prices.a]\ninput = 1.0\n[prices.b]\ninput = 2.0\n";
+        let (mut app, root, p) = app_with_cfg("rowshift", Some(prices));
+        let mut v = View {
+            settings: app.items().iter().position(|it| it.key == "price.b"),
+            edit: Some(0),
+            ..View::default()
+        };
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&p, format!("[chain]\ncommands = [\"x\"]\n{prices}")).unwrap();
+        app.apply_edit(&mut v);
+        let saved = config::load_from(&p).unwrap();
+        assert_eq!(saved.prices.keys().collect::<Vec<_>>(), ["a"]);
+        assert_eq!(saved.chain.commands, ["x"]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_hand_edit_while_typing_is_not_overwritten() {
+        let (mut app, root, p) = app_with_cfg("typerace", Some("[chain]\ncommands = [\"a\"]\n"));
+        let i = app.items().iter().position(|it| it.key == "chain.0");
+        let mut v = View {
+            settings: i,
+            edit: Some(1),
+            ..View::default()
+        };
+        app.apply_edit(&mut v);
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&p, "[chain]\ncommands = [\"b\", \"a\"]\n").unwrap();
+        app.refresh(); // the frames drawn while typing pick the edit up
+        app.apply_typing(
+            &mut v,
+            vec![
+                Typed::Paste("x\ny\n".into()),
+                Typed::Key(KeyCode::Enter.into()),
+            ],
+        );
+        assert!(v.typing);
+        assert_eq!(config::load_from(&p).unwrap().chain.commands, ["b", "a"]);
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1760,10 +1940,7 @@ mod key_tests {
         let (mut app, root, p) = app_with_cfg("asciirow", None);
         app.ascii_flag = true;
         app.derive_cfg();
-        let i = crate::settings::items()
-            .iter()
-            .position(|it| it.key == "ascii")
-            .unwrap();
+        let i = app.items().iter().position(|it| it.key == "ascii").unwrap();
         app.view.settings = Some(i);
         let row = |app: &mut App| {
             panel::to_plain(&app.lines(100, 40))
@@ -1800,7 +1977,8 @@ mod key_tests {
     #[test]
     fn settings_preview_shows_the_statusline_row() {
         let (mut app, root, _) = app_with_cfg("barprev", None);
-        let i = crate::settings::items()
+        let i = app
+            .items()
             .iter()
             .position(|it| it.key == "hide.ctx")
             .unwrap();
@@ -1965,6 +2143,19 @@ mod key_tests {
             ],
         );
         session("bbbb", "works", &[start, prompt]);
+        let hidden = config::Config {
+            hide: vec!["verdict".into(), "now".into()],
+            ..Default::default()
+        };
+        let verdicts: Vec<String> = all_entries(&root, &hidden, now)
+            .into_iter()
+            .map(|e| e.verdict)
+            .collect();
+        assert_eq!(
+            verdicts,
+            ["◉ NEEDS YOU", "● ON TRACK"],
+            "whatever the row hides"
+        );
         let out = panel::to_plain(&list_lines(
             &all_entries(&root, &config::Config::default(), now),
             None,
@@ -2115,6 +2306,7 @@ mod key_tests {
             cfg_mtime: None,
             cfg_error: None,
             settings_note: None,
+            editor: None,
             view: View::default(),
             dir: None,
             session_app: Default::default(),
@@ -2195,6 +2387,7 @@ mod key_tests {
             cfg_mtime: None,
             cfg_error: None,
             settings_note: None,
+            editor: None,
             view: View::default(),
             dir: None,
             session_app: Default::default(),

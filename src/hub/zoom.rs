@@ -3,7 +3,7 @@
 use super::agents::{ctx_style, mmss, shared_files, short_ms};
 use super::{
     Input, bold, ctx_of, dim, err, faint, frame, glyph, ledger, msg, node_style, ok, put, rput,
-    tool_style, warn,
+    tool_style, warn, window_of,
 };
 use crate::bar::{cells, fmt_tokens};
 use crate::panel::age;
@@ -28,6 +28,7 @@ fn timeline(i: &Input, a: &Agent) -> Vec<Row> {
         Call(&'a crate::state::CallRec),
         Msg(&'a crate::state::Msg),
         Compact(&'a str),
+        Model(&'a str),
     }
     let mut ev: Vec<(u64, u8, E)> = a.recent.iter().map(|c| (c.t, 0, E::Call(c))).collect();
     ev.extend(
@@ -39,6 +40,11 @@ fn timeline(i: &Input, a: &Agent) -> Vec<Row> {
     // Compactions are main's: subagents keep their own context.
     if a.id == "main" {
         ev.extend(i.st.compactions.iter().map(|(t, k)| (*t, 2, E::Compact(k))));
+        ev.extend(
+            i.st.model_switches
+                .iter()
+                .map(|(t, m)| (*t, 3, E::Model(m))),
+        );
     }
     ev.sort_by_key(|e| (e.0, e.1));
     let mut out = vec![];
@@ -74,6 +80,7 @@ fn timeline(i: &Input, a: &Agent) -> Vec<Row> {
                 ));
             }
             E::Compact(k) => out.push((format!("{when}⟲ compacted ({k})"), warn(), None)),
+            E::Model(m) => out.push((format!("{when}model {m}"), dim(), None)),
         }
     }
     out
@@ -312,7 +319,8 @@ fn cat_style(name: &str) -> Style {
 }
 
 fn context(buf: &mut Buffer, r: Rect, i: &Input, a: &Agent) {
-    let size = a.ctx_size.or(i.u.ctx_size).unwrap_or(200_000).max(1);
+    let window = window_of(i, a);
+    let size = window.size;
     let ctx = ctx_of(i, a);
     let right = ctx.map(|(n, _)| {
         vec![Span::styled(
@@ -351,11 +359,14 @@ fn context(buf: &mut Buffer, r: Rect, i: &Input, a: &Agent) {
         5,
         s.add_modifier(Modifier::BOLD),
     );
-    let mut note = format!("compacts near {}%", i.cfg.thresholds.compact_pct);
+    let mut note = window.note(i.cfg);
     if a.id == "main"
         && let Some(n) = i.x.compacts_in
     {
         note.push_str(&format!(" · ~{n} turns left"));
+    }
+    if i.st.compacting(a, i.now) {
+        note = "⟲ compacting now".into();
     }
     if a.done {
         note = "finished; its context was freed when it returned".into();
@@ -651,6 +662,42 @@ mod tests {
     }
 
     #[test]
+    fn context_box_measures_each_agents_own_window() {
+        let mut st = with_main(vec![kid("a1", "main", 1), kid("a2", "main", 1)]);
+        let l = |model: &str, ctx| crate::tokens::Ledger {
+            last_model: Some(model.into()),
+            ctx,
+            ..Default::default()
+        };
+        // No statusline payload: what 0.4 showed as 123% and 141%.
+        let x = crate::bar::Extras {
+            tokens: Some(crate::tokens::TokenCache {
+                main: l("claude-opus-5-6", 246_448),
+                agents: [
+                    ("a1".to_string(), l("claude-sonnet-5-5", 282_626)),
+                    ("a2".to_string(), l("claude-haiku-4-5-20251001", 50_000)),
+                ]
+                .into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let out = show(&st, &x, 0, 0);
+        row(&out, "246k / 400k");
+        row(&out, "62%");
+        row(&out, "compacts at ~367k (92%)");
+        let out = show(&st, &x, 1, 0);
+        row(&out, "282k / 400k");
+        row(&out, "71%");
+        let out = show(&st, &x, 2, 0);
+        row(&out, "50k / 200k");
+        row(&out, "compacts at ~167k (84%)");
+        st.agents[1].compacting = Some(0);
+        let out = show(&st, &x, 1, 0);
+        row(&out, "⟲ compacting now");
+    }
+
+    #[test]
     fn zoom_marks_compactions() {
         let mut st = with_main(vec![kid("a1", "main", 1)]);
         st.agents[0]
@@ -658,8 +705,16 @@ mod tests {
             .extend([call(10_000, "one.rs"), call(50_000, "three.rs")]);
         st.agents[1].recent.push_back(call(20_000, "kid.rs"));
         st.compactions.push_back((30_000, "auto".into()));
+        st.model_switches
+            .push_back((40_000, "opus-5-6 → haiku-5-5".into()));
         let out = show(&st, &Default::default(), 0, 0);
-        let order = ["one.rs", "⟲ compacted (auto)", "three.rs"].map(|s| row(&out, s));
+        let order = [
+            "one.rs",
+            "⟲ compacted (auto)",
+            "model opus-5-6 → haiku-5-5",
+            "three.rs",
+        ]
+        .map(|s| row(&out, s));
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
         let out = show(&st, &Default::default(), 1, 0);
         assert!(!out.iter().any(|l| l.contains("compacted")), "{out:#?}");

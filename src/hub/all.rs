@@ -6,6 +6,7 @@ use crate::sessions;
 use crate::state::{self, Agent, State};
 use crate::tokens::{self, TokenCache};
 use crate::usage::{self, Limit, Usage};
+use crate::window::{self, Window};
 use std::path::Path;
 
 /// One live session, ready to merge.
@@ -94,7 +95,8 @@ pub fn merge(parts: Vec<Part>, now: u64) -> (State, Usage, TokenCache) {
             }
         };
         let s = p.st;
-        let size = p.u.ctx_size;
+        let window = Window::of_session(&p.u, p.app, Some(&p.tokens));
+        let model = window::session_model(&p.u, Some(&p.tokens.main));
         // Paths are relative to each session's folder; anchor them so two repos' README.md differ.
         let anchor = |a: &mut Agent| {
             if let Some(dir) = &p.u.dir {
@@ -131,7 +133,7 @@ pub fn merge(parts: Vec<Part>, now: u64) -> (State, Usage, TokenCache) {
         lead.parent = Some("main".into());
         // A live session isn't stale while its subagents work.
         lead.last_t = lead.last_t.max(s.last_t);
-        lead.ctx_size = size;
+        lead.window = Some(window);
         // shortcut: the default stuck threshold; pass the config's if a custom one reads wrong here.
         let repeats = crate::config::Config::default().thresholds.stuck_repeats;
         lead.session = Some((s.turn_active, s.verdict_with(repeats)));
@@ -140,8 +142,8 @@ pub fn merge(parts: Vec<Part>, now: u64) -> (State, Usage, TokenCache) {
         for a in s.agents.iter().filter(|a| a.id != "main") {
             let mut a = a.clone();
             a.parent = Some(id(a.parent.as_deref().unwrap_or("main")));
+            a.window = Some(window.of_agent(model, p.tokens.agents.get(&a.id)));
             a.id = id(&a.id);
-            a.ctx_size = size;
             anchor(&mut a);
             st.agents.push(a);
         }
@@ -330,15 +332,18 @@ mod tests {
     #[test]
     fn each_session_keeps_its_window_size() {
         let (mut a, b) = two();
+        // The panel shows this session at 40%; the merged hub has to agree.
         a.u.ctx_size = Some(1_000_000);
+        a.u.window = Some(400_000);
         a.tokens.main = Ledger {
-            ctx: 100_000,
+            ctx: 159_950,
             ..Default::default()
         };
         let (st, u, tokens) = merge(vec![a, b], 0);
-        assert_eq!(agent(&st, "aaaaaaaa").ctx_size, Some(1_000_000));
-        assert_eq!(agent(&st, "aaaaaaaa/rev").ctx_size, Some(1_000_000));
-        assert_eq!(agent(&st, "bbbbbbbb").ctx_size, None);
+        let size = |id: &str| agent(&st, id).window.unwrap().size;
+        assert_eq!(size("aaaaaaaa"), 400_000);
+        assert_eq!(size("aaaaaaaa/rev"), 400_000);
+        assert_eq!(size("bbbbbbbb"), 200_000, "nothing known");
         let (x, cfg) = (
             crate::bar::Extras {
                 tokens: Some(tokens),
@@ -354,10 +359,8 @@ mod tests {
             now: 0,
             clock: "",
         };
-        assert_eq!(
-            crate::hub::ctx_of(&i, agent(&st, "aaaaaaaa")),
-            Some((100_000, 10.0))
-        );
+        let (used, pct) = crate::hub::ctx_of(&i, agent(&st, "aaaaaaaa")).unwrap();
+        assert_eq!((used, pct.round()), (159_950, 40.0));
     }
 
     #[test]

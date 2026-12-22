@@ -50,7 +50,7 @@ When the week's pace would run out the 7d limit before it resets, the 7d segment
 
 **Notifications** when a session needs you: one desktop notification (and, if you set `notify.ntfy`, one push) each time a session flips to NEEDS YOU, STUCK, BLOCKED or DONE. They fire once per flip, from the hooks, so they work with no `ari watch` open. On macOS you may be asked once to allow notifications from Script Editor. Turn them off with `desktop = false` in `[notify]` or in settings; clear `ntfy` to stop pushes.
 
-Keys (listed under the live panel): `q` quit, `e` fixed errors too, `a` all agents, `c` clear finished agents, `r` recap since your last prompt (`esc` closes it), `tab` next session, `x` the hub (below), `v` the next view (full, Calm, Constellation; see Simple views below). `ari watch --all` lists every live session: `↑`/`↓` or `k`/`j` select, `enter` opens that session's panel, `esc` goes back to the list from an opened session and quits from the list. A stale agent (no activity for a while, maybe stuck) shows `?`; a session ARI has no hook events for shows `– not tracked`. Under the verdict a badges row shows model, effort, fast mode, permission mode, worktree, pull request and lines changed. Under the ctx bar, `at start 31k (16%)` is the context already used before Claude's first reply (system prompt, tools, MCP servers, CLAUDE.md and your first message), marked `▲` from 20% of the window. The calls section lists main's recent tool calls, newest first (age, tool, target, ✓/✗ and duration); turns sit below it and shrink first when space is short. The git section shows branch, changed files, the last commits and the last GitHub PRs (PRs need `gh`, logged in). When a session reads less before editing, or fails and retries more, than your usual on that model, the session section says so (e.g. `⚠ reads/edit 2.0 · your usual 6.1`); it needs 5 earlier sessions with at least 5 edits. Subagents that went quiet for 5 min without finishing can be hidden with `hide_stale` (settings → PANEL). `--ascii` for terminals without Unicode.
+Keys (listed under the live panel): `q` quit, `e` fixed errors too, `a` all agents, `c` clear finished agents, `r` recap since your last prompt (`esc` closes it), `tab` next session, `x` the hub (below), `v` the next view (full, Calm, Constellation; see Simple views below). `ari watch --all` lists every live session: `↑`/`↓` or `k`/`j` select, `enter` opens that session's panel, `esc` goes back to the list from an opened session and quits from the list. A stale agent (no activity for a while, maybe stuck) shows `?`; a session ARI has no hook events for shows `– not tracked`. Under the verdict a badges row shows model, effort, fast mode, permission mode, worktree, pull request and lines changed. The ctx bar measures against the window the session auto-compacts at, not the model's full size: on a 1M model that is usually 400k, and `compacts at ~367k (92%)` under the bar says when (`compacts in ~4 turns` once it's close, `⟲ compacting` while it runs, `auto-compact off` if you turned it off). Also under it, `at start 31k (16%)` is the context already used before Claude's first reply (system prompt, tools, MCP servers, CLAUDE.md and your first message), marked `▲` from 20% of the window. The calls section lists main's recent tool calls, newest first (age, tool, target, ✓/✗ and duration); turns sit below it and shrink first when space is short. The git section shows branch, changed files, the last commits and the last GitHub PRs (PRs need `gh`, logged in). When a session reads less before editing, or fails and retries more, than your usual on that model, the session section says so (e.g. `⚠ reads/edit 2.0 · your usual 6.1`); it needs 5 earlier sessions with at least 5 edits. Subagents that went quiet for 5 min without finishing can be hidden with `hide_stale` (settings → PANEL). `--ascii` for terminals without Unicode.
 
 ### Every agent at once: the hub
 
@@ -69,7 +69,7 @@ Press `x` in `ari watch` (or run `ari hub`) and the panel takes the whole termin
 </tr>
 </table>
 
-`↑`/`↓` select an agent, `⏎` zooms into it (its timeline, what filled its context, files, tasks and errors), `g` opens the graph full size with the task list under it, `z` shows finished agents' windows, even with `auto_clear` on (one or two windows fill the row, with a preview of their zoom view beside them), `c` clears finished agents off the screen, `a` switches to every live session and back, `b` swaps the messages and activity panes for git (recent commits and PRs, and which agent's edits are still uncommitted; in a zoom, the agent's files are marked ● uncommitted or ✓ committed), `esc` goes back one level, `v` cycles the hub's view (below) and `x` returns to the panel. An agent waiting on a permission prompt shows the exact call and how long it has waited. ARI never answers it for you. The hub needs a 120×30 window (160×45 for everything); smaller, the panel says so and keeps going. "What filled it" is an estimate: each tool result is credited with the jump in input tokens on the next call. The zoom's context box also shows how much was used at start. Main's zoom timeline and activity lane mark each compaction with `⟲`.
+`↑`/`↓` select an agent, `⏎` zooms into it (its timeline, what filled its context, files, tasks and errors), `g` opens the graph full size with the task list under it, `z` shows finished agents' windows, even with `auto_clear` on (one or two windows fill the row, with a preview of their zoom view beside them), `c` clears finished agents off the screen, `a` switches to every live session and back, `b` swaps the messages and activity panes for git (recent commits and PRs, and which agent's edits are still uncommitted; in a zoom, the agent's files are marked ● uncommitted or ✓ committed), `esc` goes back one level, `v` cycles the hub's view (below) and `x` returns to the panel. An agent waiting on a permission prompt shows the exact call and how long it has waited. ARI never answers it for you. The hub needs a 120×30 window (160×45 for everything); smaller, the panel says so and keeps going. "What filled it" is an estimate: each tool result is credited with the jump in input tokens on the next call. The zoom's context box also shows how much was used at start and where that agent compacts; subagents have their own window, by model. Main's zoom timeline and activity lane mark each compaction with `⟲`; the timeline also shows model switches and why auto mode refused a call.
 
 ### Simple views: Calm and Constellation
 
@@ -156,7 +156,7 @@ ARI also follows Codex and DeepSeek Harness (`dsh`) sessions. They appear in `ar
 | Cost | no | no |
 | ARI row in the app's footer | no: run `ari watch` in a pane | no: run `ari watch` in a pane |
 
-- **Codex:** after `ari setup`, run `/hooks` inside Codex once and approve ARI's hooks. Known limit: Codex doesn't give hooks a command's exit code, so a failing non-test command isn't shown as an error; a failing test run is.
+- **Codex:** after `ari setup`, run `/hooks` inside Codex once and approve ARI's hooks. Do both again when `ari doctor` says the hooks are from an older ARI. Codex support is checked against the source of Codex 0.179.0 and sample data, not a live session. Known limit: Codex doesn't give hooks a command's exit code, so a failing non-test command isn't shown as an error; a failing test run is.
 - **dsh:** setup mounts dsh's Claude Code hook bridge (`@deepseek-ai/dsh-hooks-claude-code`) in `$DSH_HOME/cordis.patch.yml` (default `~/.dsh`), pointing at ARI's own hooks file. If you already use the bridge with your own hooks file, setup adds ARI's entries to that file instead. dsh support is tested from sample data shaped after dsh's documented payloads, not a recorded session.
 - **Multi-session screens** label non-Claude sessions with their app, show account limits per app, and count dollar figures for Claude Code sessions only.
 - **Themes:** each app has its own: `claude` (orange and grey), `codex` and `deepseek`. Set `theme = "auto"` and the panel and hub take the colours of the app running the watched session. Pick one with `s` in `ari watch` or in `config.toml`; the default theme is unchanged.
@@ -200,14 +200,15 @@ Progress comes only from Claude Code's own task list. When there isn't one, a Ma
 
 ## Config
 
-Press `s` in `ari watch` (panel, hub or `--all` list) for the settings screen: theme, colours, what the statusline and the panel show, alerts. Every change saves to `~/.config/ari/config.toml` and shows at once, with a live preview of your statusline row and panel beside the list when the window is 110 wide. Edits you make to the file by hand apply live too, and `ari doctor` points out anything it can't read.
+Press `s` in `ari watch` (panel, hub or `--all` list) for the settings screen: theme, colours, a switch for everything in the statusline and every panel section, alerts, chained commands and prices. `←`/`→` change a value; `⏎` on a text row (a chained command, the ntfy URL, a price) opens it for typing, `⏎` saves and `esc` cancels. Empty a chained command to remove it. Every change saves to `~/.config/ari/config.toml` and shows at once, with a live preview of your statusline row and panel beside the list when the window is 110 wide. Edits you make to the file by hand apply live too, and `ari doctor` points out anything it can't read.
 
 Every key is optional:
 
 ```toml
 position = "top"            # ARI's row above or below your chained statusline
 theme = "default"           # default · soft · vivid · colorblind · mono · claude · codex · deepseek · auto
-hide = ["cost"]             # statusline segments to drop: conflicts now tasks agents errors tests ctx 5h 7d cost tokens
+hide = ["cost"]             # statusline items to switch off, see below
+show = ["model", "branch"]  # statusline items to add that are off by default, see below
 hide_panel = ["turns"]      # panel sections to drop: tasks (the checklist bar) agents errors usage session calls turns git
 face = false                # the little (•_•) in the panel header
 bell = false                # ring the terminal bell when Claude needs you (ari watch)
@@ -235,7 +236,7 @@ timeout_ms = 300            # a chained command slower than this is skipped
 ctx_warn = 60               # context % turns yellow
 ctx_crit = 80               # and red
 stuck_repeats = 3           # repeats before STUCK
-compact_pct = 90            # context % where auto-compaction happens, for the forecast
+compact_at = "auto"         # where auto-compaction happens: worked out for you, or a % of the window (50 to 100)
 
 [prices.claude-opus-5-5]    # optional, $ per million tokens, for the cache-savings estimate
 input = 0.0
@@ -244,6 +245,37 @@ cache_read = 0.0
 [colors]                    # override one colour of the theme: a name, "#rrggbb" or 0–255
 good = "#5fd787"            # roles: good warn bad accent highlight info muted bar
 ```
+
+Everything in the statusline has a switch. Put its id in `hide`, or flip it on the settings screen; with all of them off ARI prints no row at all, only your chained statusline.
+
+| `hide` id | What it is |
+|---|---|
+| `verdict` | ON TRACK, STUCK, NEEDS YOU, DONE… |
+| `redo` | `⟲ redo ×N`, work repeated after a compaction |
+| `test_changes` | `⚠ N test changes` |
+| `conflicts` | another session editing the same file |
+| `now` | the current step |
+| `tasks` | the progress bar |
+| `agents` `errors` `tests` | running subagents, open errors, the last test result |
+| `ctx` `5h` `7d` | context and the two limits |
+| `cost` `tokens` | what the session has used |
+| `stuck_tokens` | the tokens spent since STUCK began, next to the verdict |
+| `compact_forecast` | `~4t`, turns until auto-compact, next to `ctx` |
+| `resets` | `↺2h`, when a limit resets |
+| `week_warning` | `▲Thu 14:00`, when the weekly limit runs out at this pace |
+
+These are off until you switch them on, with `show` or on the settings screen. They sit at the end of the row, so on a narrow terminal they go first. `hide` wins if an id is in both.
+
+| `show` id | What it is |
+|---|---|
+| `model` `effort` `fast` `thinking` | `Opus 5.6`, `xhigh`, `fast`, `thinking on` |
+| `mode` | the permission mode, unless it's the default |
+| `folder` | the folder the session is in, following `cd` |
+| `branch` | `⎇ main` |
+| `pr` | `PR #64 approved` |
+| `lines` `time` | `+156 −23`, `1h32m` |
+| `cache` | `cache 97%`, how much of the input came from the prompt cache |
+| `spend` | `spend 63% ↺9d $314/$500`, if your organization sets a spend limit |
 
 | Theme | Looks like |
 |---|---|
@@ -262,6 +294,8 @@ Without `[prices]`, savings are estimated from the session's own cost. `NO_COLOR
 ## FAQ
 
 **Does it cost tokens?** No. Hooks only append to a local log and print nothing; the statusline is never sent to the model.
+
+**Why is ctx a different % than the model's window?** Claude Code compacts long before a 1M model is full, so ARI (like Claude Code's own number since 2.1.336) shows how much is left until that happens. Set your own point with `compact_at`.
 
 **Does it slow Claude down?** Hooks take about 3 ms (p95; Stop, once per turn: about 4 ms) and never block; the statusline renders in about 3–6 ms.
 

@@ -5,6 +5,7 @@ use crate::config::{Config, Look};
 use crate::recap::Recap;
 use crate::state::{AgentStatus, ErrorRec, State, Verdict};
 use crate::usage::{Limit, Usage};
+use crate::window::Window;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -22,10 +23,12 @@ pub struct View {
     pub open: bool,
     /// The hub (`x`) instead of the panel.
     pub hub: Option<crate::hub::HubView>,
-    /// The settings screen (`s`) over everything, at this row of `settings::items()`.
+    /// The settings screen (`s`) over everything, at this row of `settings::items`.
     pub settings: Option<usize>,
     /// A settings change the key handler queued: 1 forward, -1 back, 0 reset.
     pub edit: Option<i8>,
+    /// A settings text row is being typed into: every key goes to its editor.
+    pub typing: bool,
     /// `v`: a queued view change, taken by the frame like `edit`.
     pub next_look: bool,
     /// The view of the screen on show, set by the frame before keys are read.
@@ -1181,6 +1184,14 @@ fn agents(st: &State, x: &Extras, c: &Ctx, view: View, now: u64) -> Vec<Row> {
                     ),
                 },
             ),
+            AgentStatus::Idle => (
+                c.dim("◌"),
+                format!(
+                    "idle {}{}",
+                    age(now.saturating_sub(a.idle.unwrap_or(a.last_t))),
+                    tok(&a.id).unwrap_or_default()
+                ),
+            ),
             AgentStatus::Stale => (
                 c.span("?", Style::new().fg(Color::Yellow)),
                 format!(
@@ -1370,7 +1381,10 @@ fn errors(st: &State, c: &Ctx, view: View, now: u64) -> Vec<Row> {
 fn meter(name: &str, pct: Option<f64>, tail: String, cfg: &Config, c: &Ctx) -> Option<Row> {
     let p = pct?;
     let label = format!(" {p:.0}%{tail}");
-    let n = c.inner.saturating_sub(4 + label.width()).min(20);
+    let n = c
+        .inner
+        .saturating_sub(name.width().max(4) + label.width())
+        .min(20);
     Some(vec![
         Span::raw(format!("{name:<4}")),
         c.span(cells(p / 100.0, n, '▰', '▱'), level(p, cfg)),
@@ -1439,10 +1453,10 @@ fn rate(pts: &[(u64, f64)]) -> Option<f64> {
 
 #[allow(clippy::too_many_arguments)]
 fn usage(st: &State, u: &Usage, x: &Extras, cfg: &Config, c: &Ctx, now: u64) -> Vec<Row> {
-    let mut ctx_tail = match (u.ctx_used, u.ctx_size) {
-        (Some(used), Some(size)) => format!("  {}/{}", tokens_k(used), tokens_k(size)),
-        _ => String::new(),
-    };
+    let window = Window::of_session(u, x.app, x.tokens.as_ref());
+    let mut ctx_tail = u.ctx_used.map_or(String::new(), |used| {
+        format!("  {}/{}", tokens_k(used), tokens_k(window.size))
+    });
     if let Some(t) = trend(&recent(&x.samples, |s| s.ctx)) {
         ctx_tail += &format!(" {t}");
     }
@@ -1472,7 +1486,7 @@ fn usage(st: &State, u: &Usage, x: &Extras, cfg: &Config, c: &Ctx, now: u64) -> 
         .as_ref()
         .filter(|_| u.ctx_pct.is_some())
         .map_or(0, |t| t.main.start);
-    if let Some((text, large)) = start_note(start, u.ctx_size.unwrap_or(200_000)) {
+    if let Some((text, large)) = start_note(start, window.size) {
         let text = format!("    {text}");
         rows.push(vec![if large {
             c.span(text, Style::new().fg(Color::Yellow))
@@ -1480,14 +1494,23 @@ fn usage(st: &State, u: &Usage, x: &Extras, cfg: &Config, c: &Ctx, now: u64) -> 
             c.dim(text)
         }]);
     }
-    if let Some(n) = x.compacts_in.filter(|n| *n <= crate::bar::COMPACT_SOON) {
-        let s = if n == 1 { "" } else { "s" };
+    let soon = x.compacts_in.filter(|n| *n <= crate::bar::COMPACT_SOON);
+    let compacting = st.agents.first().is_some_and(|a| st.compacting(a, now));
+    if compacting {
         rows.push(vec![c.span(
-            format!("    compacts in ~{n} turn{s}"),
+            "    ⟲ compacting now".to_string(),
             Style::new().fg(Color::Yellow),
         )]);
+    } else if let (Some(n), Some(at)) = (soon, window.at(cfg)) {
+        let s = if n == 1 { "" } else { "s" };
+        rows.push(vec![c.span(
+            format!("    compacts in ~{n} turn{s} · {at}"),
+            Style::new().fg(Color::Yellow),
+        )]);
+    } else if u.ctx_pct.is_some() {
+        rows.push(vec![c.dim(format!("    {}", window.note(cfg)))]);
     }
-    if let Some(t) = st.compacted_at {
+    if let Some(t) = st.compacted_at.filter(|_| !compacting) {
         rows.push(vec![c.dim(format!("    ⟲ compacted {}", local_hhmm(t)))]);
     }
     let lim = |l: Option<Limit>| {
@@ -1513,6 +1536,15 @@ fn usage(st: &State, u: &Usage, x: &Extras, cfg: &Config, c: &Ctx, now: u64) -> 
         cfg,
         c,
     ));
+    if let Some(s) = &u.spend {
+        let mut tail = String::new();
+        for part in [s.dollars(), s.period.clone()].into_iter().flatten() {
+            tail += if tail.is_empty() { "  " } else { " " };
+            tail += &part;
+        }
+        tail += &lim(Some(s.limit)).unwrap_or_default();
+        rows.extend(meter("spend ", Some(s.limit.pct), tail, cfg, c));
+    }
     rows
 }
 
@@ -1533,6 +1565,30 @@ fn risky_row(st: &State, c: &Ctx, now: u64) -> Option<Row> {
     Some(vec![c.span(s, warn)])
 }
 
+pub(crate) const BYPASS: &str = "bypass permissions";
+
+/// The permission mode in words; `None` for the default one.
+pub(crate) fn mode_label(st: &State) -> Option<String> {
+    Some(match st.permission_mode.as_deref()? {
+        "default" => return None,
+        "bypassPermissions" => BYPASS.into(),
+        "plan" => "plan mode".into(),
+        "acceptEdits" => "accept edits".into(),
+        "auto" => "auto mode".into(),
+        "dontAsk" => "don't-ask mode".into(),
+        other => other.to_string(),
+    })
+}
+
+/// `PR #14 approved`. GitLab writes merge requests as !N, GitHub PRs as #N.
+pub(crate) fn pr_label(pr: &crate::usage::Pr) -> String {
+    let (label, sign) = if pr.mr { ("MR", '!') } else { ("PR", '#') };
+    let state = pr.review_state.as_deref().unwrap_or("").replace('_', " ");
+    format!("{label} {sign}{} {state}", pr.number)
+        .trim_end()
+        .into()
+}
+
 fn badges(st: &State, u: &Usage, c: &Ctx) -> Option<Row> {
     let mut parts: Vec<Span<'static>> = Vec::new();
     parts.extend(u.model.clone().map(|m| c.dim(m)));
@@ -1540,35 +1596,21 @@ fn badges(st: &State, u: &Usage, c: &Ctx) -> Option<Row> {
     if u.fast {
         parts.push(c.dim("fast"));
     }
-    match st.permission_mode.as_deref() {
-        None | Some("default") => {}
-        Some("bypassPermissions") => parts.push(c.span(
-            "bypass permissions",
-            Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
-        )),
-        Some(m) => parts.push(c.dim(match m {
-            "plan" => "plan mode".into(),
-            "acceptEdits" => "accept edits".into(),
-            "auto" => "auto mode".into(),
-            "dontAsk" => "don't-ask mode".into(),
-            other => other.to_string(),
-        })),
+    match mode_label(st) {
+        Some(m) if m == BYPASS => {
+            parts.push(c.span(m, Style::new().fg(Color::Red).add_modifier(Modifier::BOLD)))
+        }
+        m => parts.extend(m.map(|m| c.dim(m))),
     }
     parts.extend(u.worktree.as_ref().map(|w| c.dim(format!("⎇ {w}"))));
     if let Some(pr) = &u.pr {
-        // GitLab writes merge requests as !N, GitHub PRs as #N.
-        let (label, sign) = if pr.mr { ("MR", '!') } else { ("PR", '#') };
-        let mut text = format!("{label} {sign}{}", pr.number);
-        let mut style = Style::new();
-        if let Some(state) = &pr.review_state {
-            text += &format!(" {}", state.replace('_', " "));
-            style = match state.as_str() {
-                "approved" => Style::new().fg(Color::Green),
-                "changes_requested" => Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
-                _ => Style::new().add_modifier(Modifier::DIM),
-            };
-        }
-        parts.push(c.span(text, style));
+        let style = match pr.review_state.as_deref() {
+            None => Style::new(),
+            Some("approved") => Style::new().fg(Color::Green),
+            Some("changes_requested") => Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
+            Some(_) => Style::new().add_modifier(Modifier::DIM),
+        };
+        parts.push(c.span(pr_label(pr), style));
     }
     if let (Some(a), Some(r)) = (u.lines_added, u.lines_removed)
         && a + r > 0
@@ -1692,6 +1734,13 @@ fn session(st: &State, u: &Usage, x: &Extras, cfg: &Config, c: &Ctx, now: u64) -
             row.push(c.dim(format!(" last {} runs", runs.len())));
         }
         rows.push(row);
+    }
+    if st.denied > 0 {
+        let last = st.last_denied.as_deref().unwrap_or("a call");
+        rows.push(vec![
+            c.dim("denied  "),
+            Span::raw(format!("{} by auto mode · last: {last}", st.denied)),
+        ]);
     }
     let wall = u
         .duration_ms
@@ -2276,6 +2325,43 @@ pub(crate) mod tests {
             (1_000, 10.0, 1.0),
             (20 * min, 20.0, 2.0),
         ]));
+    }
+
+    #[test]
+    fn spend_limit_and_denied_calls() {
+        let mut st = State {
+            first_t: 1,
+            denied: 2,
+            last_denied: Some("$ rm -rf /tmp/build".into()),
+            ..Default::default()
+        };
+        let mut u = Usage {
+            spend: Some(crate::usage::Spend {
+                limit: Limit {
+                    pct: 104.0,
+                    resets_at: 0,
+                },
+                used_usd: Some(520.0),
+                limit_usd: Some(500.0),
+                period: Some("monthly".into()),
+            }),
+            ..Default::default()
+        };
+        let text = render(&st, &u, View::default(), 80, 40);
+        assert!(text.contains(" 104%  $520/$500 monthly"), "{text}");
+        assert!(
+            text.contains("denied  2 by auto mode · last: $ rm -rf /tmp/build"),
+            "{text}"
+        );
+        for l in text.lines() {
+            assert_eq!(l.width(), 80, "{l}");
+        }
+        (st.denied, u.spend) = (0, None);
+        let text = render(&st, &u, View::default(), 80, 40);
+        assert!(
+            !text.contains("spend") && !text.contains("denied"),
+            "{text}"
+        );
     }
 
     fn render_x(st: &State, x: &Extras, w: u16, h: u16) -> String {
@@ -3105,7 +3191,10 @@ pub(crate) mod tests {
             60,
             false,
         ));
-        assert!(out.contains("│     compacts in ~4 turns"), "{out}");
+        assert!(
+            out.contains("│     compacts in ~4 turns · at ~167k (84%)"),
+            "{out}"
+        );
         let later = Extras {
             compacts_in: Some(11),
             ..Default::default()
@@ -3123,6 +3212,39 @@ pub(crate) mod tests {
             false,
         ));
         assert!(!out.contains("compacts in"), "{out}");
+        assert!(out.contains("│     compacts at ~167k (84%)"), "{out}");
+    }
+
+    #[test]
+    fn usage_measures_against_the_auto_compact_window() {
+        let (mut st, _) = multi();
+        let mut u = crate::usage::from_value(&serde_json::json!({
+            "context_window": {"total_input_tokens": 159_950,
+                "context_window_size": 1_000_000, "used_percentage": 40}}));
+        let show = |st: &State, u: &Usage| {
+            to_plain(&lines(
+                st,
+                u,
+                &Extras::default(),
+                &Config::default(),
+                View::default(),
+                NOW,
+                "12:41",
+                70,
+                60,
+                false,
+            ))
+        };
+        let out = show(&st, &u);
+        assert!(out.contains("40%  159k/400k"), "{out}");
+        assert!(out.contains("│     compacts at ~367k (92%)"), "{out}");
+        u.compact_off = true;
+        assert!(show(&st, &u).contains("│     auto-compact off"));
+        st.agents[0].compacting = Some(NOW - 5_000);
+        let out = show(&st, &u);
+        assert!(out.contains("│     ⟲ compacting now"), "{out}");
+        assert!(!out.contains("⟲ compacted"), "not both at once: {out}");
+        assert!(!out.contains("auto-compact off"), "{out}");
     }
 
     #[test]

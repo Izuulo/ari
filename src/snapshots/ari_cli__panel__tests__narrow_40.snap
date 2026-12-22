@@ -13,6 +13,7 @@ expression: "render(&st, &u, View::default(), 40, 40)"
 │ └─? Plan    stale 6m · reading big.… │
 ├─ usage ──────────────────────────────┤
 │ ctx ▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱ 71%  142k/200k │
+│     compacts at ~167k (84%)          │
 │ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱ 62%  ↺ 1h40m │
 ├─ session ────────────────────────────┤
 │ cost    $2.69 · $0.67/task done      │
