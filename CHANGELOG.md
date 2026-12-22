@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.9 - 2026-12-22
 
 - **A quieter `ari watch`.** The default view is now separate boxes with thin grey outlines, after btop: agents and calls on the left, usage on the right from 100 columns. Values line up on the right, repeated calls fold into one row (`×3`), older calls are dimmed, and commands drop a leading `cd … &&` or `NAME=value;`. Wide windows get a graph of tool calls over the last 10 minutes.
 - **Number keys switch boxes** on and off and remember it: `1` agents, `2` usage, `3` calls, `4` session, `5` turns, `6` git. The footer lists the ones that are off.
