@@ -12,9 +12,9 @@
 ![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey)
 ![Rust](https://img.shields.io/badge/built%20with-Rust-orange?logo=rust)
 
-[Install](#install) · [What you get](#what-you-get) · [The hub](#every-agent-at-once-the-hub) · [Other agents](#other-agents-codex-and-deepseek-harness) · [Commands](#commands) · [Config](#config) · [FAQ](#faq)
+[Install](#install) · [Statusline](#the-statusline-row) · [Panel](#the-panel-ari-watch) · [Hub](#every-agent-at-once-the-hub) · [Verdicts](#the-verdict) · [Other agents](#other-agents-codex-and-deepseek-harness) · [Commands](#commands) · [Config](#config) · [FAQ](#faq)
 
-<img src="docs/demo.gif" alt="ARI replaying a Claude Code session: the same test fails three times and the verdict turns to STUCK, Claude waits on a permission prompt (NEEDS YOU), the fix lands and it is back ON TRACK, two Explore subagents finish, and it ends on DONE" width="760">
+<img src="docs/demo.gif" alt="ARI replaying a Claude Code session: the same test fails three times and the verdict turns to STUCK, Claude waits on a permission prompt (NEEDS YOU), the fix lands and it is back ON TRACK, two Explore subagents finish, and it ends on DONE" width="860">
 
 </div>
 
@@ -28,33 +28,80 @@ claude plugin install ari --marketplace Izuulo/ari
 ari setup
 ```
 
-1. Installs the `ari` binary to `~/.local/bin` (macOS and Linux). With Homebrew: `brew tap Izuulo/tap && brew trust --formula izuulo/tap/ari && brew install Izuulo/tap/ari` (newer Homebrew asks you to trust third-party taps). With Rust: `cargo install --git https://github.com/Izuulo/ari ari-cli`.
-2. Adds the plugin whose hooks feed ARI. In-app: `/plugin marketplace add Izuulo/ari`, then `/plugin install ari@ari`.
-3. Adds ARI's row to your statusline. It shows the change, asks first, and keeps your current statusline running alongside. If Codex or DeepSeek Harness is installed, it wires those up too (see [Other agents](#other-agents-codex-and-deepseek-harness)).
+1. Installs the `ari` binary to `~/.local/bin` (macOS and Linux).
+2. Adds the plugin whose hooks feed ARI.
+3. Adds ARI's row to your statusline. It shows the change, asks first, and keeps your current statusline running alongside. If Codex or DeepSeek Harness is installed, it wires those up too.
 
-Start a new Claude Code session (or `/reload-plugins`) and the row appears. Something missing? `ari doctor` says what and how to fix it. Just want to look? `ari demo` replays a real session with no Claude needed; `ari demo --codex` and `ari demo --deepseek` show the same session as those apps report it.
+Start a new Claude Code session (or run `/reload-plugins`) and the row appears. Something missing? `ari doctor` says what, and how to fix it.
+
+**Just want to look?** `ari demo` replays a real session, no Claude needed.
+
+<details>
+<summary>Other ways to install</summary>
+
+- **Homebrew:** `brew tap Izuulo/tap && brew trust --formula izuulo/tap/ari && brew install Izuulo/tap/ari` (newer Homebrew asks you to trust third-party taps).
+- **Rust:** `cargo install --git https://github.com/Izuulo/ari ari-cli`.
+- **Plugin from inside Claude Code:** `/plugin marketplace add Izuulo/ari`, then `/plugin install ari@ari`.
+
+</details>
 
 ## What you get
 
-**A row in your statusline**, always visible:
+### The statusline row
+
+Always visible, under your prompt:
 
 ```
 ● ON TRACK │ ▰▰▰▰▰▰▱▱▱▱ 4/7 │ ⠼ 2 agents │ ✗ 0 │ ✓ 70 tests │ ctx ▰▰▰▰▱ 71% │ 5h 62% ↺1h40m │ 7d 34% ↺4d │ $2.69 │ 6.2M tok
 ```
 
-When the week's pace would run out the 7d limit before it resets, the 7d segment shows when (`▲Thu 14:00`) and the panel says `▲ 7d runs out Thu ~14:00 at this pace`. The pace is the last 6 h across all your Claude Code sessions.
+Every item has a switch, and a dozen more (model, branch, pull request, spend limit…) are off until you want them: see [Config](#config). When the week's pace would run out the 7d limit before it resets, the 7d item says when (`▲Thu 14:00`), judged from the last 6 h across all your Claude Code sessions.
 
-**A full panel** in a second pane with `ari watch` (`tmux split-window ari watch` works fine). It follows the latest session in the current directory:
+### The panel: `ari watch`
 
-<p align="center"><img src="docs/panel.png" alt="The ARI panel mid-run: STUCK because python3 test_calc.py failed 3 times in a row, 1 of 4 tasks, the AssertionError under errors, usage bars, and session cost and tokens" width="620"></p>
+Run it in a second pane (`tmux split-window ari watch` works fine). It follows the latest session in the current directory.
 
-**Notifications** when a session needs you: one desktop notification (and, if you set `notify.ntfy`, one push) each time a session flips to NEEDS YOU, STUCK, BLOCKED or DONE. They fire once per flip, from the hooks, so they work with no `ari watch` open. On macOS you may be asked once to allow notifications from Script Editor. Turn them off with `desktop = false` in `[notify]` or in settings; clear `ntfy` to stop pushes.
+<p align="center"><img src="docs/panel.png" alt="The ARI panel mid-run: STUCK because python3 test_calc.py failed 3 times in a row, with the task in progress, recent calls, usage bars and the open error" width="820"></p>
 
-Keys (listed under the live panel): `q` quit, `e` fixed errors too, `a` all agents, `c` clear finished agents, `r` recap since your last prompt (`esc` closes it), `tab` next session, `x` the hub (below), `v` the next view (full, Calm, Constellation; see Simple views below). `ari watch --all` lists every live session: `↑`/`↓` or `k`/`j` select, `enter` opens that session's panel, `esc` goes back to the list from an opened session and quits from the list. A stale agent (no activity for a while, maybe stuck) shows `?`; a session ARI has no hook events for shows `– not tracked`. Under the verdict a badges row shows model, effort, fast mode, permission mode, worktree, pull request and lines changed. The ctx bar measures against the window the session auto-compacts at, not the model's full size: on a 1M model that is usually 400k, and `compacts at ~367k (92%)` under the bar says when (`compacts in ~4 turns` once it's close, `⟲ compacting` while it runs, `auto-compact off` if you turned it off). Also under it, `at start 31k (16%)` is the context already used before Claude's first reply (system prompt, tools, MCP servers, CLAUDE.md and your first message), marked `▲` from 20% of the window. The calls section lists main's recent tool calls, newest first (age, tool, target, ✓/✗ and duration); turns sit below it and shrink first when space is short. The git section shows branch, changed files, the last commits and the last GitHub PRs (PRs need `gh`, logged in). When a session reads less before editing, or fails and retries more, than your usual on that model, the session section says so (e.g. `⚠ reads/edit 2.0 · your usual 6.1`); it needs 5 earlier sessions with at least 5 edits. Subagents that went quiet for 5 min without finishing can be hidden with `hide_stale` (settings → PANEL). `--ascii` for terminals without Unicode.
+The panel is a set of boxes. Press a box's number to show or hide it; ARI remembers.
+
+| Key | Box | Shows |
+|---|---|---|
+| | header | the [verdict](#the-verdict) and why, the current task and progress, and a graph of tool calls over the last 10 minutes when there's room |
+| `1` | agents | what main and each subagent are doing, and for how long; `a` adds models, tokens and every finished agent |
+| `2` | usage | context, the 5h and 7d limits, your spend limit if you have one, then cost, tokens, time and tests |
+| `3` | calls | main's latest tool calls, newest first; repeats fold into `×3` |
+| | errors | appears only while something is failing; `e` lists the fixed ones too |
+| `4` | session | off at first: cost per task and hour, cache hits and savings, where the time went, where context compacts, how much was used at start |
+| `5` | turns | off at first: each prompt with its time, calls and cost, and each compaction |
+| `6` | git | off at first: branch, changed files, the last commits and pull requests (PRs need `gh`, logged in) |
+
+| Key | Does |
+|---|---|
+| `x` | the [hub](#every-agent-at-once-the-hub): every agent, full screen |
+| `r` | recap since your last prompt (`esc` closes it) |
+| `v` | next view: full, Calm, Constellation ([Simple views](#simple-views-calm-and-constellation)) |
+| `c` | clear finished agents off the screen |
+| `tab` | next session |
+| `s` | settings |
+| `q` | quit |
+
+`ari watch --all` lists every live session, the ones that need you first: `↑`/`↓` select, `⏎` opens one, `esc` goes back. `--ascii` is for terminals without Unicode.
+
+**Reading it**
+
+- **Context** is measured against the window the session auto-compacts at, not the model's full size: on a 1M model that is usually 400k. The usage box warns when compaction is close (`compacts in ~4 turns`).
+- **`?`** marks a stale agent: no activity for 5 minutes, maybe stuck. Hide those with `hide_stale`.
+- **`– not tracked`** means ARI has no hook events for that session; start a new one or run `/reload-plugins`.
+- **`⚠ reads/edit 2.0 · your usual 6.1`** (session box) means this session reads less before editing, or fails and retries more, than your own past sessions on that model. It needs 5 earlier sessions with at least 5 edits.
+
+### Notifications
+
+One desktop notification (and one push, if you set `notify.ntfy`) each time a session flips to NEEDS YOU, STUCK, BLOCKED or DONE. They come from the hooks, so they work with no `ari watch` open. On macOS you may be asked once to allow notifications from Script Editor. Turn them off with `desktop = false` in `[notify]` or on the settings screen.
 
 ### Every agent at once: the hub
 
-Press `x` in `ari watch` (or run `ari hub`) and the panel takes the whole terminal. It shows a graph of who spawned whom and who is messaging whom, a table of every agent with its own context window, and a watch window per running agent with its last tool calls, what it's doing now and the last message it got. Below those: the messages between agents and an activity lane per agent. `ari hub --all` (or `x` in `ari watch --all`) puts every live session's agents in one hub: each session's main is a node on the graph's top row with its live subagents hanging under it as a tree of boxes, and each session gets one card, its main's calls beside a tree of its active subagents, each in a small box with what it's doing and its context. `↑`/`↓` walks the boxes and `⏎` zooms into one. Here it is replaying `ari demo`:
+Press `x` in `ari watch`, or run `ari hub`, and ARI takes the whole terminal: a graph of who spawned whom and who is messaging whom, a table of every agent with its own context window, and a live window per running agent. Here it is replaying `ari demo`:
 
 <p align="center"><img src="docs/hub.gif" alt="The ARI hub replaying the demo session: main gets STUCK on a failing test, waits on a permission prompt, fixes it, spawns two Explore subagents that each get a watch window, and the verdict turns to DONE" width="100%"></p>
 
@@ -69,7 +116,24 @@ Press `x` in `ari watch` (or run `ari hub`) and the panel takes the whole termin
 </tr>
 </table>
 
-`↑`/`↓` select an agent, `⏎` zooms into it (its timeline, what filled its context, files, tasks and errors), `g` opens the graph full size with the task list under it, `z` shows finished agents' windows, even with `auto_clear` on (one or two windows fill the row, with a preview of their zoom view beside them), `c` clears finished agents off the screen, `a` switches to every live session and back, `b` swaps the messages and activity panes for git (recent commits and PRs, and which agent's edits are still uncommitted; in a zoom, the agent's files are marked ● uncommitted or ✓ committed), `esc` goes back one level, `v` cycles the hub's view (below) and `x` returns to the panel. An agent waiting on a permission prompt shows the exact call and how long it has waited. ARI never answers it for you. The hub needs a 120×30 window (160×45 for everything); smaller, the panel says so and keeps going. "What filled it" is an estimate: each tool result is credited with the jump in input tokens on the next call. The zoom's context box also shows how much was used at start and where that agent compacts; subagents have their own window, by model. Main's zoom timeline and activity lane mark each compaction with `⟲`; the timeline also shows model switches and why auto mode refused a call.
+| Key | Does |
+|---|---|
+| `↑` `↓` | select an agent |
+| `⏎` | zoom into it: its timeline, what filled its context, files, tasks and errors |
+| `g` | the graph full size, with the task list under it |
+| `a` | switch between this session and every live one (`ari hub --all`) |
+| `b` | swap messages and activity for git: recent commits and PRs, and whose edits are still uncommitted |
+| `z` | show finished agents' windows |
+| `c` | clear finished agents off the screen |
+| `v` | next view |
+| `esc` | back one level |
+| `x` | back to the panel |
+
+- **Every session in one hub:** in `ari hub --all` each session's main sits on the graph's top row with its live subagents under it as a tree, and each session gets one card.
+- **Permission prompts:** an agent waiting on you shows the exact call and how long it has waited. ARI never answers it for you.
+- **Size:** the hub needs a 120×30 window (160×45 for everything). In a smaller one the panel says so and keeps going.
+- **"What filled it" is an estimate:** each tool result is credited with the jump in input tokens on the next call. Subagents have their own window, by model.
+- **Timeline marks:** `⟲` is a compaction. Model switches show there too, and why auto mode refused a call.
 
 ### Simple views: Calm and Constellation
 
@@ -117,7 +181,14 @@ $ ari find token refresh
 
 Searches every Claude Code transcript, newest first, and prints the line that resumes the session from its own folder. It searches what you and Claude wrote (prompts, replies, titles), not tool output. Claude Code only; the newest 10 unless `--limit`; `--here` keeps this folder's sessions.
 
-**Risky commands.** ARI flags Bash commands that ran and could lose work: a delete outside the repo, a recursive delete, `git reset --hard` and other ways of discarding uncommitted work, a force push, a deleted branch, an SQL drop or truncate, and a raw disk write. The latest shows under the verdict in `ari watch` (`⚠ ran git push --force · rewrites remote history · 2m`), and `ari recap` lists every one in a `risky` section. ARI never blocks a command; a command you denied at the prompt never ran and isn't flagged. Matching is by text, so it can't see:
+### Risky commands
+
+ARI flags Bash commands that ran and could lose work: a delete outside the repo, a recursive delete, `git reset --hard` and other ways of discarding uncommitted work, a force push, a deleted branch, an SQL drop or truncate, and a raw disk write. The latest shows under the verdict in `ari watch` (`⚠ ran git push --force · rewrites remote history · 2m`), and `ari recap` lists every one. ARI never blocks a command, and one you denied at the prompt never ran, so it isn't flagged.
+
+<details>
+<summary>What it can't see, and known false alarms</summary>
+
+Matching is by text, so it misses:
 
 - commands hidden in scripts or task runners (`./clean.sh`, `make clean`, `npm run reset`);
 - variables and substitutions it can't resolve (`rm -rf $DIR`, `rm -rf $(cat list)`, backticks), aliases and shell functions;
@@ -126,7 +197,9 @@ Searches every Claude Code transcript, newest first, and prints the line that re
 - symlinks: paths are resolved as text, never on disk;
 - PowerShell (`Remove-Item -Recurse`) and shell calls whose command isn't a single string.
 
-Known false alarms: SQL keywords in a heredoc that only writes a `.sql` file, and `rm -r` on a build folder, which is flagged even when harmless.
+False alarms: SQL keywords in a heredoc that only writes a `.sql` file, and `rm -r` on a build folder, which is flagged even when harmless.
+
+</details>
 
 ### The verdict
 
@@ -186,8 +259,8 @@ Progress comes only from Claude Code's own task list. When there isn't one, a Ma
 
 | Command | What it does |
 |---|---|
-| `ari setup [--yes] [--dry-run]` | Add ARI's row to your statusline, chaining the one you have |
-| `ari uninstall [--yes] [--purge]` | Restore your original statusline byte for byte |
+| `ari setup [--yes] [--dry-run]` | Add ARI's row to your statusline, chaining the one you have, and wire up Codex and dsh if installed |
+| `ari uninstall [--yes] [--purge]` | Undo what setup changed, restoring your statusline byte for byte; `--purge` also deletes ARI's logs and config |
 | `ari watch [--all] [--session <id>] [--once] [--ascii] [--hub]` | Full panel for this directory's session, or every live session |
 | `ari hub [--session <id> \| --all] [--ascii]` | The hub: every agent, its messages and context |
 | `ari recap [--session <id>] [--since start\|prompt\|30m] [--md]` | What a session got done |
@@ -200,7 +273,7 @@ Progress comes only from Claude Code's own task list. When there isn't one, a Ma
 
 ## Config
 
-Press `s` in `ari watch` (panel, hub or `--all` list) for the settings screen: theme, colours, a switch for everything in the statusline and every panel section, alerts, chained commands and prices. `←`/`→` change a value; `⏎` on a text row (a chained command, the ntfy URL, a price) opens it for typing, `⏎` saves and `esc` cancels. Empty a chained command to remove it. Every change saves to `~/.config/ari/config.toml` and shows at once, with a live preview of your statusline row and panel beside the list when the window is 110 wide. Edits you make to the file by hand apply live too, and `ari doctor` points out anything it can't read.
+Press `s` in `ari watch` (panel, hub or `--all` list) for the settings screen: theme, colours, a switch for everything in the statusline and every panel box, alerts, chained commands and prices. `←`/`→` change a value; `⏎` on a text row (a chained command, the ntfy URL, a price) opens it for typing, `⏎` saves and `esc` cancels. Empty a chained command to remove it. Every change saves to `~/.config/ari/config.toml` and shows at once, with a live preview of your statusline row and panel beside the list when the window is 110 wide. Edits you make to the file by hand apply live too, and `ari doctor` points out anything it can't read.
 
 Every key is optional:
 
@@ -209,7 +282,8 @@ position = "top"            # ARI's row above or below your chained statusline
 theme = "default"           # default · soft · vivid · colorblind · mono · claude · codex · deepseek · auto
 hide = ["cost"]             # statusline items to switch off, see below
 show = ["model", "branch"]  # statusline items to add that are off by default, see below
-hide_panel = ["turns"]      # panel sections to drop: tasks (the checklist bar) agents errors usage session calls turns git
+hide_panel = ["calls"]      # panel boxes to switch off: tasks (the progress bar) agents usage calls errors
+show_panel = ["git"]        # panel boxes to add that are off by default: session turns git
 face = false                # the little (•_•) in the panel header
 bell = false                # ring the terminal bell when Claude needs you (ari watch)
 auto_clear = false          # hide subagents in ari watch as soon as they finish
