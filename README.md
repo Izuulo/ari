@@ -39,7 +39,6 @@ Start a new Claude Code session (or run `/reload-plugins`) and the row appears. 
 <details>
 <summary>Other ways to install</summary>
 
-- **Homebrew:** `brew tap Izuulo/tap && brew trust --formula izuulo/tap/ari && brew install Izuulo/tap/ari` (newer Homebrew asks you to trust third-party taps).
 - **Rust:** `cargo install --git https://github.com/Izuulo/ari ari-cli`.
 - **Plugin from inside Claude Code:** `/plugin marketplace add Izuulo/ari`, then `/plugin install ari@ari`.
 
