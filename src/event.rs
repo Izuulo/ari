@@ -212,7 +212,8 @@ pub fn normalize(raw: &Value, t: u64) -> Option<Event> {
         let cwd = s("cwd").unwrap_or("");
         ev.tool = Some(tool.into());
         ev.id = owned("tool_use_id");
-        ev.act = Some(truncate(&action(tool, input, cwd), 80));
+        // Room for the command itself behind a long `cd /some/worktree &&`.
+        ev.act = Some(truncate(&action(tool, input, cwd), 160));
         ev.sig = Some(truncate(&signature(tool, input), 200));
         ev.h = Some(fnv1a(&sorted_json(input)));
     }

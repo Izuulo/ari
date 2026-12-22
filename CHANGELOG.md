@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **A quieter `ari watch`.** The default view is now separate boxes with thin grey outlines, after btop: agents and calls on the left, usage on the right from 100 columns. Values line up on the right, repeated calls fold into one row (`×3`), older calls are dimmed, and commands drop a leading `cd … &&` or `NAME=value;`. Wide windows get a graph of tool calls over the last 10 minutes.
+- **Number keys switch boxes** on and off and remember it: `1` agents, `2` usage, `3` calls, `4` session, `5` turns, `6` git. The footer lists the ones that are off.
+- **session, turns and git start switched off.** Press `4`, `5` or `6`, or set `show_panel = ["session", "turns", "git"]`, to get them back. `hide_panel` works as before. The usage box still shows cost, tokens, time and tests.
+- The errors box shows only while something is failing; `e` lists the fixed ones too.
+- Fixed: a command with a line break in it pushed the panel's right edge out of line.
+- Commands are recorded up to 160 characters (was 80), so one that starts in a long folder still says what it runs.
+- Fixed: sessions in the Claude desktop app, which has no statusline, never showed their folder or git in the panel and hub.
+
 ## 0.4.8 - 2026-12-21
 
 - **Twelve new statusline items**, all off until you add them with `show = [...]` or on the settings screen: `model`, `effort`, `fast`, `thinking`, `mode`, `folder`, `branch`, `pr`, `lines`, `time`, `cache` and `spend`. They sit at the end of the row. Nobody's row changes on upgrade.

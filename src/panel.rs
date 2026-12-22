@@ -1,11 +1,15 @@
 //! The full panel, as styled lines. Pure: everything `ari watch` draws comes from here.
 
+mod boxes;
+
 use crate::bar::{Extras, cells, countdown, fmt_tokens, spinner};
-use crate::config::{Config, Look};
+use crate::config::{BOX_KEYS, Config, Look};
+use crate::hub::Input;
 use crate::recap::Recap;
 use crate::state::{AgentStatus, ErrorRec, State, Verdict};
 use crate::usage::{Limit, Usage};
 use crate::window::Window;
+use boxes::{Pane, ends};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -35,6 +39,10 @@ pub struct View {
     pub look: Look,
     /// Calm hub `--all`'s session cards are on show: no selection to move or open.
     pub cards: bool,
+    /// A live window: the boxes name the keys that work on them.
+    pub keys: bool,
+    /// A box number (an index into `BOX_KEYS`) to switch, taken by the frame like `edit`.
+    pub toggle: Option<usize>,
 }
 
 type Row = Vec<Span<'static>>;
@@ -285,295 +293,250 @@ pub fn lines(
             out
         };
     }
-    let w = width as usize;
-    let c = Ctx {
+    let i = Input {
+        st,
+        u,
+        x,
+        cfg,
+        now,
+        clock,
+    };
+    let out = full(&i, view, width as usize, height as usize, color)
+        .into_iter()
+        .map(Line::from)
+        .collect();
+    if cfg.ascii {
+        crate::ascii::map_lines(out)
+    } else {
+        out
+    }
+}
+
+/// From this width the boxes stand in two columns, and the header has room for its graph.
+const WIDE: usize = 100;
+/// Rows the calls box keeps when the others need room.
+const CALLS_MIN: usize = 3;
+/// Rows the usage box keeps: its meters, without the totals under them.
+const METERS: usize = 3;
+
+/// The full view: the header box, then agents, usage, calls and whatever else is switched on.
+fn full(i: &Input, view: View, w: usize, h: usize, color: bool) -> Vec<Row> {
+    let ctx = |w: usize| Ctx {
         color,
         inner: w.saturating_sub(4),
     };
-    // Wide panes split into two columns (not the recap view): agents/turns | usage/session/errors/git.
-    let two = w >= 120 && !(view.recap && x.recap.is_some());
-    let col = |inner| Ctx { color, inner };
-    let (lc, rc) = if two {
-        let l = (w - 7) / 2;
-        (col(l), col(w - 7 - l))
-    } else {
-        (col(c.inner), col(c.inner))
-    };
-    let v = st.verdict_with(cfg.thresholds.stuck_repeats);
+    let c = ctx(w);
+    let v = i.st.verdict_with(i.cfg.thresholds.stuck_repeats);
     if w < 12 {
         let row = vec![c.span(format!("{} {}", v.glyph(), v.label()), verdict_style(v))];
-        let out = vec![Line::from(fit(row, w))];
-        return if cfg.ascii {
-            crate::ascii::map_lines(out)
-        } else {
-            out
-        };
+        return vec![fit(row, w)];
     }
-
-    let mut sections = vec![
-        Section {
-            title: None,
-            rows: {
-                let mut rows = header(st, x, u.session_name.as_deref(), &c, v, cfg);
-                if let Some(s) = crate::conflicts::summary(&x.conflicts) {
-                    rows.insert(
-                        1.min(rows.len()),
-                        vec![c.span(
-                            s,
-                            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-                        )],
-                    );
-                }
-                if let Some(r) = risky_row(st, &c, now) {
-                    rows.insert(1.min(rows.len()), r);
-                }
-                if let Some(b) = badges(st, u, &c) {
-                    rows.insert(1.min(rows.len()), b);
-                }
-                if st.first_t > 0
-                    && matches!(v, Verdict::Idle | Verdict::Done)
-                    && let Some(a) = x.tokens.as_ref().and_then(|t| t.main.away.as_ref())
-                {
-                    rows.push(vec![c.dim(format!("“{a}”"))]);
-                }
-                rows
-            },
-        },
-        Section {
-            title: Some("agents"),
-            rows: agents(st, x, &lc, view, now),
-        },
-        Section {
-            title: Some("calls"),
-            rows: calls(st, &lc, now),
-        },
-        Section {
-            title: Some("turns"),
-            rows: turns(st, x, &lc, now),
-        },
-        Section {
-            title: Some("usage"),
-            rows: usage(st, u, x, cfg, &rc, now),
-        },
-        Section {
-            title: Some("session"),
-            rows: session(st, u, x, cfg, &rc, now),
-        },
-        Section {
-            title: Some("errors"),
-            rows: errors(st, &rc, view, now),
-        },
-        Section {
-            title: Some("git"),
-            rows: git(x.git.as_ref(), &rc, now),
-        },
-    ];
-    // A section with nothing to say, or switched off in config, is left out.
-    sections.retain(|s| {
-        s.title
-            .is_none_or(|t| !s.rows.is_empty() && !hidden(cfg, t))
-    });
+    let head = header(i, &c, view, v, w >= WIDE && h >= 20);
+    let room = h.saturating_sub(head.height());
     if view.recap
-        && let Some(r) = &x.recap
+        && let Some(r) = &i.x.recap
     {
-        sections.truncate(1);
-        sections.push(Section {
-            title: Some("recap (r to close)"),
-            rows: vec![vec![c.dim(format!("since {}", r.since))]],
-        });
-        sections.extend(recap_sections(r, &c, false));
-    }
-    let cols = if two {
-        let (mut left, mut right): (Vec<_>, Vec<_>) = sections
-            .split_off(1)
-            .into_iter()
-            .partition(|s| matches!(s.title, Some("agents" | "calls" | "turns")));
-        // Each column gets the height left under the full-width header rows.
-        let h = (height as usize).saturating_sub(sections[0].rows.len());
-        collapse(&mut left, h);
-        // Errors get little room on the right: trim them before git/session/usage go.
-        trim(&mut right, "errors", h);
-        collapse(&mut right, h);
-        Some((left, right))
-    } else {
-        collapse(&mut sections, height as usize);
-        None
-    };
-
-    let border = c.dim("");
-    let bstyle = border.style;
-    // ╭─ ARI (•_•) ──── 12:41 ─╮
-    let mut title = vec![
-        Span::styled("╭─ ", bstyle),
-        c.span("ARI", Style::new().add_modifier(Modifier::BOLD)),
-    ];
-    if cfg.face {
-        title.push(Span::raw(" "));
-        title.push(c.span(
-            face(v),
-            verdict_style(v).remove_modifier(Modifier::REVERSED),
+        let mut out = head.draw(&c, w, 0);
+        let mut title = vec![vec![
+            c.span("recap", Style::new().add_modifier(Modifier::BOLD)),
+        ]];
+        title.push(vec![c.dim(format!("since {}", r.since))]);
+        let close = vec![c.span("r", Style::new().fg(Color::Cyan)), c.dim(" close")];
+        out.extend(frame(
+            title,
+            vec![close],
+            recap_sections(r, &c, false),
+            &c,
+            w,
         ));
+        return out;
     }
-    let right = format!(" {clock} ─╮");
-    // Which repo this panel is following, so several sessions can't be confused.
-    let mut tail = Vec::new();
-    if let Some(d) = &u.dir {
-        let room = w.saturating_sub(row_width(&title) + right.width() + 5);
-        if room >= 4 {
-            tail.push(Span::raw(" "));
-            tail.extend(fit(
-                vec![c.span(tilde(d), Style::new().add_modifier(Modifier::BOLD))],
-                room,
-            ));
-            tail.push(Span::styled(" ·", bstyle));
+    let pane = |id: &'static str, c: &Ctx| -> Option<Pane> {
+        if !i.cfg.panel_on(id) {
+            return None;
+        }
+        let mut rows = match id {
+            "agents" => agents(i, c, view),
+            "usage" => usage(i, c),
+            "calls" => calls(i, c, if w >= WIDE { 12 } else { 8 }),
+            "errors" => errors(i, c, view),
+            "session" => session(i, c),
+            "turns" => turns(i, c),
+            _ => git(i.x.git.as_ref(), c, i.now),
+        };
+        if rows.is_empty() {
+            // Switched on by hand: say why there's nothing rather than ignore the key.
+            if !i.cfg.show_panel.iter().any(|s| s == id) {
+                return None;
+            }
+            rows.push(vec![c.dim("nothing yet")]);
+        }
+        let key = BOX_KEYS.iter().position(|k| *k == id && view.keys);
+        let p = Pane::new(c, id, key, rows);
+        Some(match id {
+            "agents" if view.keys => agent_hints(i, c, view, p),
+            "errors" if view.keys => error_hints(i, c, view, p),
+            _ => p,
+        })
+    };
+    let pick = |ids: &[&'static str], c: &Ctx| -> Vec<Pane> {
+        ids.iter().filter_map(|id| pane(id, c)).collect()
+    };
+    if w >= WIDE {
+        let rw = (w * 2 / 5).clamp(44, 64);
+        let (lc, rc) = (ctx(w - rw), ctx(rw));
+        let mut left = pick(&["agents", "calls", "turns"], &lc);
+        let mut right = pick(&["usage", "errors", "session", "git"], &rc);
+        if !left.is_empty() && !right.is_empty() {
+            collapse(&mut left, room);
+            collapse(&mut right, room);
+            let tall = total(&left).max(total(&right));
+            let mut out = head.draw(&c, w, 0);
+            let left = column(left, &lc, w - rw, tall);
+            let right = column(right, &rc, rw, tall);
+            out.extend(left.into_iter().zip(right).map(|(mut l, r)| {
+                l.extend(r);
+                l
+            }));
+            return out;
         }
     }
-    title.push(Span::raw(" "));
-    let fill = w.saturating_sub(row_width(&title) + row_width(&tail) + right.width());
-    title.push(Span::styled("─".repeat(fill), bstyle));
-    title.extend(tail);
-    title.push(Span::styled(right, bstyle));
-    match cols {
-        Some((l, r)) => frame_two(title, sections.remove(0), l, r, &c, w, cfg.ascii),
-        None => frame(title, sections, &c, w, cfg.ascii),
+    let mut all = pick(
+        &[
+            "agents", "errors", "usage", "calls", "session", "turns", "git",
+        ],
+        &c,
+    );
+    collapse(&mut all, room);
+    let mut out = head.draw(&c, w, 0);
+    out.extend(column(all, &c, w, 0));
+    out
+}
+
+/// Boxes under each other, the last one stretched so the column is at least `tall` rows.
+fn column(panes: Vec<Pane>, c: &Ctx, w: usize, tall: usize) -> Vec<Row> {
+    let spare = tall.saturating_sub(total(&panes));
+    let last = panes.len().saturating_sub(1);
+    panes
+        .into_iter()
+        .enumerate()
+        .flat_map(|(k, p)| {
+            let h = p.height() + if k == last { spare } else { 0 };
+            p.draw(c, w, h)
+        })
+        .collect()
+}
+
+/// The keys under a live panel, then the boxes that are off and the numbers that bring them
+/// back. `note` (the hub doesn't fit) takes their place. Entries that don't fit are left out.
+pub fn footer(
+    view: &View,
+    cfg: &Config,
+    note: Option<&str>,
+    back: Option<(&'static str, &'static str)>,
+    width: u16,
+    color: bool,
+) -> Line<'static> {
+    let w = width as usize;
+    let c = Ctx { color, inner: w };
+    let mut row: Row = Vec::new();
+    if let Some(n) = note {
+        row.push(c.dim(crate::event::truncate(n, w)));
+    } else {
+        let entry = |k: &str, what: &str| {
+            vec![
+                c.span(format!(" {k}"), Style::new().fg(Color::Cyan)),
+                c.dim(format!(" {what} ")),
+            ]
+        };
+        let mut keys = if view.recap {
+            vec![("r", "close recap")]
+        } else {
+            vec![("x", "hub"), ("r", "recap"), ("v", "calm")]
+        };
+        keys.push(("s", "settings"));
+        keys.extend(back);
+        keys.push(("q", "quit"));
+        for (k, what) in keys {
+            let e = entry(k, what);
+            if row_width(&row) + row_width(&e) <= w {
+                row.extend(e);
+            }
+        }
+        let off: Row = BOX_KEYS
+            .iter()
+            .enumerate()
+            .filter(|(_, id)| !view.recap && !cfg.panel_on(id))
+            .flat_map(|(n, id)| entry(&(n + 1).to_string(), id))
+            .collect();
+        if row_width(&row) + row_width(&off) + 2 <= w {
+            row = ends(&c, row, off);
+        }
+    }
+    let line = Line::from(row);
+    if cfg.ascii {
+        crate::ascii::map_lines(vec![line]).remove(0)
+    } else {
+        line
     }
 }
 
-/// The box around the sections: `title` is the full top row, then `├─ name ─┤` headers,
-/// `│ row │` lines and the bottom edge.
-fn frame(title: Row, sections: Vec<Section>, c: &Ctx, w: usize, ascii: bool) -> Vec<Line<'static>> {
-    let bstyle = c.dim("").style;
-    let mut out = vec![Line::from(fit(title, w))];
+/// The recap's box: titles set into the top edge, then `├─┐name┌───┤` before each section.
+fn frame(left: Vec<Row>, right: Vec<Row>, sections: Vec<Section>, c: &Ctx, w: usize) -> Vec<Row> {
+    let edge = c.s(boxes::quiet());
+    let mut out = vec![boxes::top(left, right, w, edge)];
     for sec in sections {
         if let Some(t) = sec.title {
-            let head = format!("├─ {t} ");
-            let fill = w.saturating_sub(head.width() + 1);
-            out.push(Line::from(vec![Span::styled(
-                format!("{head}{}┤", "─".repeat(fill)),
-                bstyle,
-            )]));
+            let fill = w.saturating_sub(t.width() + 5);
+            out.push(vec![
+                Span::styled("├─┐", edge),
+                c.span(t, Style::new().add_modifier(Modifier::BOLD)),
+                Span::styled(format!("┌{}┤", "─".repeat(fill)), edge),
+            ]);
         }
         for row in sec.rows {
-            let row = fit(row, c.inner);
+            let row = fit(boxes::flat(row), c.inner);
             let pad = c.inner.saturating_sub(row_width(&row));
-            let mut spans = vec![Span::styled("│ ", bstyle)];
+            let mut spans = vec![Span::styled("│ ", edge)];
             spans.extend(row);
             spans.push(Span::raw(" ".repeat(pad)));
-            spans.push(Span::styled(" │", bstyle));
-            out.push(Line::from(spans));
+            spans.push(Span::styled(" │", edge));
+            out.push(spans);
         }
     }
-    out.push(Line::from(Span::styled(
+    out.push(vec![Span::styled(
         format!("╰{}╯", "─".repeat(w.saturating_sub(2))),
-        bstyle,
-    )));
-    if ascii {
-        crate::ascii::map_lines(out)
-    } else {
-        out
-    }
+        edge,
+    )]);
+    out
 }
 
-/// [`frame`] with two columns under the full-width `top`:
-/// `│ left │ right │`, headers joined as `├─ agents ──┼─ usage ──┤`, bottom `╰──┴──╯`.
-fn frame_two(
-    title: Row,
-    top: Section,
-    left: Vec<Section>,
-    right: Vec<Section>,
-    c: &Ctx,
-    w: usize,
-    ascii: bool,
-) -> Vec<Line<'static>> {
-    let bstyle = c.dim("").style;
-    let lw = (w - 7) / 2;
-    let rw = w - 7 - lw;
-    let mut out = frame(title, vec![top], c, w, false);
-    out.pop(); // the bottom edge; ours has the divider in it
-    // A column as cells `cw + 2` wide: (is a header, spans).
-    let cells = |secs: Vec<Section>, cw: usize| {
-        let mut v: Vec<(bool, Row)> = Vec::new();
-        for sec in secs {
-            if let Some(t) = sec.title {
-                let head = format!("─ {t} ");
-                let fill = (cw + 2).saturating_sub(head.width());
-                v.push((
-                    true,
-                    vec![Span::styled(format!("{head}{}", "─".repeat(fill)), bstyle)],
-                ));
-            }
-            for row in sec.rows {
-                let row = fit(row, cw);
-                let pad = cw.saturating_sub(row_width(&row));
-                let mut spans = vec![Span::raw(" ")];
-                spans.extend(row);
-                spans.push(Span::raw(" ".repeat(pad + 1)));
-                v.push((false, spans));
-            }
-        }
-        v
-    };
-    let (l, r) = (cells(left, lw), cells(right, rw));
-    for i in 0..l.len().max(r.len()) {
-        let blank = |cw: usize| (false, vec![Span::raw(" ".repeat(cw + 2))]);
-        let (lh, lrow) = l.get(i).cloned().unwrap_or_else(|| blank(lw));
-        let (rh, rrow) = r.get(i).cloned().unwrap_or_else(|| blank(rw));
-        let mid = match (lh, rh) {
-            (true, true) if i == 0 => "┬",
-            (true, true) => "┼",
-            (true, false) => "┤",
-            (false, true) => "├",
-            (false, false) => "│",
-        };
-        let edge = |h: bool, a: &'static str| Span::styled(if h { a } else { "│" }, bstyle);
-        let mut spans = vec![edge(lh, "├")];
-        spans.extend(lrow);
-        spans.push(Span::styled(mid, bstyle));
-        spans.extend(rrow);
-        spans.push(edge(rh, "┤"));
-        out.push(Line::from(spans));
-    }
-    out.push(Line::from(Span::styled(
-        format!("╰{}┴{}╯", "─".repeat(lw + 2), "─".repeat(rw + 2)),
-        bstyle,
-    )));
-    if ascii {
-        crate::ascii::map_lines(out)
-    } else {
-        out
-    }
-}
-
-/// `ari recap` as a box: `╭─ ARI recap · since start ── ~/proj ─╮`, then the sections.
+/// `ari recap` as a box: `╭─┐ARI recap┌─┐since start┌──┐~/proj┌─╮`, then the sections.
 pub fn recap_lines(r: &Recap, width: u16, color: bool, ascii: bool) -> Vec<Line<'static>> {
     let w = (width as usize).max(12);
     let c = Ctx {
         color,
         inner: w.saturating_sub(4),
     };
-    let bstyle = c.dim("").style;
-    let mut title = vec![
-        Span::styled("╭─ ", bstyle),
-        c.span("ARI recap", Style::new().add_modifier(Modifier::BOLD)),
-        c.dim(format!(" · since {} ", r.since)),
+    let bold = Style::new().add_modifier(Modifier::BOLD);
+    let left = vec![
+        vec![c.span("ARI recap", bold)],
+        vec![c.dim(format!("since {}", r.since))],
     ];
-    let right = " ─╮";
-    let mut tail = Vec::new();
-    let room = w.saturating_sub(row_width(&title) + right.width() + 2);
-    if !r.dir.is_empty() && room >= 4 {
-        tail = fit(
-            vec![c.span(
-                format!(" {}", tilde(&r.dir)),
-                Style::new().add_modifier(Modifier::BOLD),
-            )],
-            room,
-        );
+    let right = (!r.dir.is_empty()).then(|| vec![c.span(tilde(&r.dir), bold)]);
+    let out = frame(
+        left,
+        right.into_iter().collect(),
+        recap_sections(r, &c, true),
+        &c,
+        w,
+    );
+    let out = out.into_iter().map(Line::from).collect();
+    if ascii {
+        crate::ascii::map_lines(out)
+    } else {
+        out
     }
-    let fill = w.saturating_sub(row_width(&title) + row_width(&tail) + right.width());
-    title.push(Span::styled("─".repeat(fill), bstyle));
-    title.extend(tail);
-    title.push(Span::styled(right, bstyle));
-    frame(title, recap_sections(r, &c, true), &c, w, ascii)
 }
 
 /// The recap's sections; `header` adds the verdict and milestone rows (the panel has its own).
@@ -604,7 +567,7 @@ fn recap_sections(r: &Recap, c: &Ctx, header: bool) -> Vec<Section> {
     if total > 0 {
         let mut rows = vec![vec![
             c.span(
-                cells(r.done.len() as f64 / total as f64, 20, '▰', '▱'),
+                cells(r.done.len() as f64 / total as f64, 20, '■', '·'),
                 Style::new().fg(Color::Green),
             ),
             Span::raw(format!(" {}/{total} tasks", r.done.len())),
@@ -789,49 +752,43 @@ fn recap_sections(r: &Recap, c: &Ctx, header: bool) -> Vec<Section> {
     out
 }
 
-/// Drop or trim sections, lowest priority first, until the panel fits `height` rows.
-fn collapse(secs: &mut Vec<Section>, height: usize) {
-    let total = panel_height;
-    // Turns go before calls: the calls are what you're watching.
-    for title in ["turns", "calls"] {
-        while total(secs) > height {
-            let Some(s) = secs.iter_mut().find(|s| s.title == Some(title)) else {
+/// Shrink or drop boxes, least important first, until they fit `height` rows.
+fn collapse(panes: &mut Vec<Pane>, height: usize) {
+    // (box, rows it keeps; 0 lets it go)
+    for (id, keep) in [
+        ("calls", CALLS_MIN),
+        ("turns", 0),
+        ("git", 0),
+        ("session", 0),
+        ("usage", METERS),
+        ("calls", 0),
+        ("usage", 0),
+        ("errors", 1),
+        ("agents", 1),
+    ] {
+        while total(panes) > height {
+            let Some(at) = panes.iter().position(|p| p.id == id) else {
                 break;
             };
-            s.rows.pop();
-            if s.rows.is_empty() {
-                secs.retain(|s| s.title != Some(title));
+            // Half of these says little: past what they keep, they go in one piece.
+            let whole = keep == 0 && matches!(id, "usage" | "session" | "git");
+            let rows = &mut panes[at].rows;
+            if rows.len() <= keep {
+                break;
+            }
+            rows.pop();
+            if rows.last().is_some_and(Vec::is_empty) {
+                rows.pop();
+            }
+            if whole || rows.is_empty() {
+                panes.remove(at);
             }
         }
     }
-    for title in ["git", "session", "usage"] {
-        if total(secs) > height {
-            secs.retain(|s| s.title != Some(title));
-        }
-    }
-    for title in ["errors", "agents"] {
-        trim(secs, title, height);
-    }
 }
 
-/// Pop rows off section `title`, keeping at least one, until the panel fits `height`.
-fn trim(secs: &mut [Section], title: &str, height: usize) {
-    while panel_height(secs) > height {
-        let Some(s) = secs
-            .iter_mut()
-            .find(|s| s.title == Some(title) && s.rows.len() > 1)
-        else {
-            break;
-        };
-        s.rows.pop();
-    }
-}
-
-fn panel_height(s: &[Section]) -> usize {
-    2 + s
-        .iter()
-        .map(|x| x.rows.len() + x.title.is_some() as usize)
-        .sum::<usize>()
+fn total(panes: &[Pane]) -> usize {
+    panes.iter().map(Pane::height).sum()
 }
 
 /// Cost between two times from the sampled cumulative cost; never negative.
@@ -840,74 +797,150 @@ fn cost_between(samples: &[crate::burn::Sample], a: u64, b: u64) -> Option<f64> 
     Some((at(b)? - at(a)?).max(0.0))
 }
 
-/// Main's recent tool calls, newest first, laid out like the hub's agent card:
-/// age, tool, target, then result and duration on the right.
-fn calls(st: &State, c: &Ctx, now: u64) -> Vec<Row> {
+/// A call in two words: what kind it is, and what it worked on.
+fn call_words(r: &crate::state::CallRec) -> (String, String) {
+    let tool = r.tool.as_str();
+    if matches!(tool, "TaskCreate" | "TaskUpdate" | "TodoWrite") {
+        return ("Plan".into(), String::new());
+    }
+    if tool.starts_with("mcp__") {
+        let what = r.act.split_once(": ").map_or(r.act.as_str(), |t| t.1);
+        return ("mcp".into(), what.into());
+    }
+    match r.act.split_once(' ') {
+        Some((_, target)) => (tool.into(), short_home(without_setup(target))),
+        None if tool.width() > 6 => ("tool".into(), tool.into()),
+        None => (tool.into(), String::new()),
+    }
+}
+
+/// A shell command without the `cd somewhere &&` and `NAME=value;` in front of it.
+/// Kept whole when the recorded text was cut so early that only a stub would be left.
+fn without_setup(whole: &str) -> &str {
+    let mut cmd = whole;
+    while cmd.starts_with("cd ") || sets_variable(cmd) {
+        let cut = [cmd.find("&&").map(|k| k + 2), cmd.find(';').map(|k| k + 1)];
+        let Some(k) = cut.into_iter().flatten().min() else {
+            break;
+        };
+        let rest = cmd[k..].trim_start();
+        if rest.is_empty() {
+            break;
+        }
+        cmd = rest;
+    }
+    let stub = cmd.ends_with('…') && cmd.width() < STUB;
+    if stub { whole } else { cmd }
+}
+
+/// A cut-off command shorter than this says too little to stand alone.
+const STUB: usize = 24;
+
+/// `NAME=value;` or `NAME=value &&` in front of a command, with a value of one plain word.
+/// `NAME=value command` sets it for that command and stays.
+fn sets_variable(cmd: &str) -> bool {
+    let Some((name, rest)) = cmd.split_once('=') else {
+        return false;
+    };
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    if name.is_empty() || !name.chars().all(ident) {
+        return false;
+    }
+    let end = rest.find([' ', ';', '"', '\'', '`', '(']);
+    let tail = end.map_or("", |k| &rest[k..]);
+    tail.starts_with(';') || tail.trim_start().starts_with("&&")
+}
+
+/// What an agent is doing, as it reads in a row: `$ cd x && cargo test` → `cargo test`.
+fn act_words(act: &str) -> String {
+    short_home(act.strip_prefix("$ ").map_or(act, without_setup))
+}
+
+/// Your home folder as `~`, wherever it stands in the text.
+fn short_home(text: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(h) if h.len() > 1 => text.replace(&format!("{}/", h.trim_end_matches('/')), "~/"),
+        _ => text.into(),
+    }
+}
+
+/// Main's recent tool calls, newest first. A repeat folds into the row above it, only failures
+/// carry a mark, and older rows are dim.
+fn calls(i: &Input, c: &Ctx, max: usize) -> Vec<Row> {
     use crate::hub::agents::short_ms;
-    let Some(main) = st.agents.iter().find(|a| a.id == "main") else {
+    let Some(main) = i.st.agents.iter().find(|a| a.id == "main") else {
         return Vec::new();
     };
-    main.recent
-        .iter()
-        .rev()
-        .map(|r| {
-            let (res, rs) = match r.ok {
-                Some(true) => ("✓", Style::new().fg(Color::Green)),
-                Some(false) => ("✗", Style::new().fg(Color::Red)),
-                None => ("…", Style::new().add_modifier(Modifier::DIM)),
-            };
-            let d = r
-                .dur
-                .map(|d| format!(" {}", short_ms(d)))
-                .unwrap_or_default();
-            let tool: String = r.tool.chars().take(5).collect();
-            let target = r.act.split_once(' ').map_or(r.act.as_str(), |t| t.1);
-            let room = c.inner.saturating_sub(12 + d.len());
-            let target = crate::event::truncate(target, room);
-            let pad = room.saturating_sub(target.width());
-            vec![
-                c.dim(format!("{:>3} ", age(now.saturating_sub(r.t)))),
-                c.span(format!("{tool:<5} "), crate::hub::tool_style(&r.tool)),
-                Span::raw(format!("{target}{}", " ".repeat(pad))),
-                c.span(format!(" {res}"), rs),
-                c.dim(d),
-            ]
+    let mut folded: Vec<((String, String), &crate::state::CallRec, usize)> = Vec::new();
+    for r in main.recent.iter().rev() {
+        let words = call_words(r);
+        let full = folded.len() == max;
+        match folded.last_mut() {
+            Some((w, first, n)) if *w == words && first.ok == r.ok => *n += 1,
+            _ if full => break,
+            _ => folded.push((words, r, 1)),
+        }
+    }
+    let red = Style::new().fg(Color::Red);
+    folded
+        .into_iter()
+        .enumerate()
+        .map(|(k, ((tool, target), r, n))| {
+            let mut left = vec![c.dim(format!("{:<7}", crate::event::truncate(&tool, 6)))];
+            left.push(match r.ok {
+                Some(false) => c.span(target, red),
+                _ if k >= CALLS_BRIGHT => c.dim(target),
+                _ => Span::raw(target),
+            });
+            let mut right = Vec::new();
+            if n > 1 {
+                right.push(c.dim(format!("×{n}")));
+            }
+            let running = r.ok.is_none() && k == 0 && main.running_since.is_some();
+            if running {
+                let t = dur(i.now.saturating_sub(r.t));
+                right.push(c.span(format!("  {t}"), Style::new().fg(Color::Cyan)));
+            } else if let Some(d) = r.dur.filter(|d| *d >= 100) {
+                let zero = if d < 1000 { "0" } else { "" };
+                right.push(c.dim(format!("  {zero}{}", short_ms(d))));
+            }
+            if r.ok == Some(false) {
+                right.push(c.span("  ✗", red));
+            }
+            ends(c, left, right)
         })
         .collect()
 }
 
-/// Turns and compactions, newest first.
-fn turns(st: &State, x: &Extras, c: &Ctx, now: u64) -> Vec<Row> {
-    if st.turn_log.len() < 2 {
-        return Vec::new();
-    }
+/// The newest calls that aren't dimmed.
+const CALLS_BRIGHT: usize = 3;
+
+/// Turns and compactions, newest first: what was asked, then calls, cost and time.
+fn turns(i: &Input, c: &Ctx) -> Vec<Row> {
+    let (st, x) = (i.st, i.x);
     let mut items: Vec<(u64, Row)> = Vec::new();
     for r in &st.turn_log {
-        let end = r.end.unwrap_or(now);
-        let mut t = format!(
-            "{}  {}  {} call{}",
-            local_hhmm(r.start),
-            dur(end.saturating_sub(r.start)),
-            r.calls,
-            if r.calls == 1 { "" } else { "s" }
-        );
+        let end = r.end.unwrap_or(i.now);
         let style = match (r.end, r.ok) {
             (None, _) => Style::new().fg(Color::Cyan),
             (_, false) => Style::new().fg(Color::Red),
             _ => Style::new(),
         };
-        let mut row = Vec::new();
+        let left = vec![
+            c.dim(format!("{}  ", local_hhmm(r.start))),
+            c.span(r.prompt.clone(), style),
+        ];
+        let mut right = Vec::new();
         if r.failed > 0 {
-            row.push(c.span(format!("{t}  "), style));
-            row.push(c.span(format!("✗ {}", r.failed), Style::new().fg(Color::Red)));
-            t = String::new();
+            right.push(c.span(format!("✗ {}  ", r.failed), Style::new().fg(Color::Red)));
         }
+        let s = if r.calls == 1 { "" } else { "s" };
+        right.push(c.dim(format!("{} call{s}", r.calls)));
         if let Some(usd) = r.end.and_then(|e| cost_between(&x.samples, r.start, e)) {
-            t.push_str(&format!("  ${usd:.2}"));
+            right.push(c.dim(format!("  ${usd:.2}")));
         }
-        t.push_str(&format!("  {}", r.prompt));
-        row.push(c.span(t, if row.is_empty() { style } else { Style::new() }));
-        items.push((r.start, row));
+        right.push(c.dim(format!("  {:>6}", dur(end.saturating_sub(r.start)))));
+        items.push((r.start, ends(c, left, right)));
     }
     for (t, kind) in &st.compactions {
         let before = x
@@ -917,151 +950,271 @@ fn turns(st: &State, x: &Extras, c: &Ctx, now: u64) -> Vec<Row> {
             .find(|s| s.t <= *t)
             .and_then(|s| s.ctx);
         let after = x.samples.iter().find(|s| s.t > *t).and_then(|s| s.ctx);
-        let ctx = match (before, after) {
-            (Some(b), Some(a)) => format!(" · ctx {b:.0}% → {a:.0}%"),
-            _ => String::new(),
+        let left = vec![c.dim(format!("{}  ⟲ compacted ({kind})", local_hhmm(*t)))];
+        let right = match (before, after) {
+            (Some(b), Some(a)) => vec![c.dim(format!("ctx {b:.0}% → {a:.0}%"))],
+            _ => Vec::new(),
         };
-        let text = format!("⟲ {} compacted ({kind}){ctx}", local_hhmm(*t));
-        items.push((*t, vec![c.dim(text)]));
+        items.push((*t, ends(c, left, right)));
     }
     items.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
     items.into_iter().map(|(_, r)| r).collect()
 }
 
-/// Switched off with `hide_panel = ["<id>"]`.
-fn hidden(cfg: &Config, id: &str) -> bool {
-    cfg.hide_panel.iter().any(|h| h == id)
+/// Alerts the header shows before folding the rest into `+N more`; `e` shows them all.
+const ALERTS: usize = 3;
+/// The minutes the header's graph covers: every lane bucket an agent keeps.
+const GRAPH_MIN: u64 = crate::state::LANES as u64 * crate::state::LANE_MS / 60_000;
+
+/// The top box: the verdict and why, what's in progress and how far along, and (`graph`) the
+/// tool calls of the last minutes. Its outline takes the verdict's colour when you're needed.
+fn header(i: &Input, c: &Ctx, view: View, v: Verdict, graph: bool) -> Pane {
+    let bold = Style::new().add_modifier(Modifier::BOLD);
+    let mut name = vec![c.span("ARI", bold)];
+    if i.cfg.face {
+        name.push(Span::raw(" "));
+        name.push(c.span(
+            face(v),
+            verdict_style(v).remove_modifier(Modifier::REVERSED),
+        ));
+    }
+    let mut left = vec![name];
+    // Which repo this panel is following, so several sessions can't be confused.
+    left.extend(i.u.dir.as_ref().map(|d| vec![c.span(tilde(d), bold)]));
+    let mut right = Vec::new();
+    right.extend(badges(i.st, i.u, i.x, c));
+    if let Some(m) = mode_label(i.st) {
+        right.push(vec![if m == BYPASS {
+            c.span(m, Style::new().fg(Color::Red).add_modifier(Modifier::BOLD))
+        } else {
+            c.dim(m)
+        }]);
+    }
+    right.push(vec![c.dim(i.clock.to_string())]);
+
+    let lanes = if graph && !i.cfg.ascii {
+        lanes(i.st, i.now)
+    } else {
+        Vec::new()
+    };
+    // Two values to a cell; with room to spare every value gets a cell of its own.
+    let lanes: Vec<u32> = if c.inner >= 136 {
+        lanes.iter().flat_map(|n| [*n, *n]).collect()
+    } else {
+        lanes
+    };
+    let gw = lanes.len().div_ceil(2);
+    let text = Ctx {
+        color: c.color,
+        inner: c.inner.saturating_sub(if gw > 0 { gw + 4 } else { 0 }),
+    };
+    let (mut rows, plan) = header_rows(i, &text, view, v);
+    let mut foot = None;
+    if gw > 0 {
+        // Three rows of graph need three rows of box; the gap keeps the plan off the verdict.
+        while rows.len() + plan.len() < 3 {
+            rows.push(Vec::new());
+        }
+        rows.extend(plan);
+        let tall = rows.len().min(4);
+        let skip = rows.len() - tall;
+        for (k, g) in boxes::graph(&lanes, tall, 4).into_iter().enumerate() {
+            let mut style = Style::new().fg(Color::Cyan);
+            if k + 1 == tall {
+                style = style.add_modifier(Modifier::DIM);
+            }
+            let row = std::mem::take(&mut rows[skip + k]);
+            rows[skip + k] = ends(c, row, vec![c.span(g, style)]);
+        }
+        foot = Some(vec![c.dim(format!("tool calls · {GRAPH_MIN} min"))]);
+    } else {
+        rows.extend(plan);
+    }
+    Pane {
+        id: "header",
+        left,
+        right,
+        foot,
+        rows,
+        edge: match v {
+            Verdict::NeedsYou => Some(Color::Magenta),
+            Verdict::Blocked => Some(Color::Red),
+            Verdict::Stuck => Some(Color::Yellow),
+            _ => None,
+        },
+    }
 }
 
-fn header(
-    st: &State,
-    x: &Extras,
-    title: Option<&str>,
-    c: &Ctx,
-    v: Verdict,
-    cfg: &Config,
-) -> Vec<Row> {
-    let (plan, active, app) = (x.plan.as_ref(), x.looks_active(), x.app);
-    let repeats = cfg.thresholds.stuck_repeats;
-    let mut rows = Vec::new();
+/// Every agent's tool calls together, per lane bucket, oldest first; none before the first call.
+fn lanes(st: &State, now: u64) -> Vec<u32> {
+    use crate::state::{LANE_MS, LANES};
+    let first = (now / LANE_MS + 1).saturating_sub(LANES as u64);
+    let mut out = vec![0; LANES];
+    for (b, n) in st.agents.iter().flat_map(|a| &a.lane) {
+        if let Some(slot) = b.checked_sub(first).and_then(|k| out.get_mut(k as usize)) {
+            *slot += u32::from(*n);
+        }
+    }
+    if st.agents.iter().all(|a| a.lane.is_empty()) {
+        out.clear();
+    }
+    out
+}
+
+/// The header's rows: verdict and alerts, and apart from them the plan.
+fn header_rows(i: &Input, c: &Ctx, view: View, v: Verdict) -> (Vec<Row>, Vec<Row>) {
+    let (st, x) = (i.st, i.x);
     if st.first_t == 0 {
-        rows.push(vec![if active {
+        let what = if x.looks_active() {
             c.span(
                 "● WORKING · not tracked, so no details",
                 Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
             )
         } else {
             c.dim("– not tracked")
-        }]);
-        rows.push(vec![
-            c.dim("no hook events · new session or /reload-plugins"),
-        ]);
-        return rows;
+        };
+        let how = c.dim("no hook events · new session or /reload-plugins");
+        return (vec![vec![what], vec![how]], Vec::new());
     }
-    let left = if let Some(note) = st.verdict_note(v) {
+    let warn = Style::new().fg(Color::Yellow);
+    let mut row = vec![if let Some(note) = st.verdict_note(v) {
         c.span(
             format!("{} {} · {note}", v.glyph(), v.label()),
-            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            warn.add_modifier(Modifier::BOLD),
         )
     } else {
         c.span(format!("{} {}", v.glyph(), v.label()), verdict_style(v))
-    };
-    let mut row = vec![left];
-    if app != crate::app::App::Claude {
+    }];
+    if x.app != crate::app::App::Claude {
         row.push(c.span(
-            format!(" · {}", app.label()),
-            Style::new().fg(app.accent()).add_modifier(Modifier::BOLD),
+            format!("  {}", x.app.label()),
+            Style::new().fg(x.app.accent()).add_modifier(Modifier::BOLD),
         ));
     }
     // Claude Code's own session title beats a truncated first prompt.
-    if let Some(label) = title.map(String::from).or_else(|| st.label.clone())
+    if let Some(label) = i.u.session_name.as_ref().or(st.label.as_ref())
         && c.inner.saturating_sub(row_width(&row)) >= 8
     {
-        row.push(c.dim(format!(" · {label}")));
+        row.push(c.dim(format!("  {label}")));
     }
-    rows.push(row);
+    let mut rows = vec![row];
+
+    let mut alerts = alerts(i, c, v);
+    if alerts.len() > ALERTS && !view.expand_errors {
+        let more = alerts.len() - (ALERTS - 1);
+        alerts.truncate(ALERTS - 1);
+        alerts.push(vec![c.dim(format!("  +{more} more (e)"))]);
+    }
+    rows.extend(alerts);
+    if matches!(v, Verdict::Idle | Verdict::Done)
+        && let Some(a) = x.tokens.as_ref().and_then(|t| t.main.away.as_ref())
+    {
+        rows.push(vec![c.dim(format!("“{a}”"))]);
+    }
+
+    // The plan: a bar with the step in progress beside it, or above it when narrow.
+    let (done, total) = st.tasks_done();
+    let step = st.now_task().map(|t| t.subject.clone());
+    let (done, total, name) = match &x.plan {
+        Some(p) if total == 0 => (p.done, p.total, Some(p.name.clone())),
+        _ => (done, total, None),
+    };
+    let mut plan = Vec::new();
+    let what = step.or(name);
+    if total == 0 || !i.cfg.panel_on("tasks") {
+        plan.extend(
+            what.filter(|_| i.cfg.panel_on("tasks"))
+                .map(|t| vec![Span::raw(t)]),
+        );
+        return (rows, plan);
+    }
+    let count = format!("  {done}/{total}");
+    let beside = c.inner >= 60;
+    let n = if beside {
+        30
+    } else {
+        c.inner - count.width().min(c.inner)
+    };
+    let mut bar = boxes::progress(done, total, n, c);
+    bar.push(c.span(count, Style::new().add_modifier(Modifier::BOLD)));
+    if let Some(t) = what {
+        if beside {
+            bar.push(Span::raw(format!("  {t}")));
+        } else {
+            plan.push(vec![Span::raw(t)]);
+        }
+    }
+    plan.push(bar);
+    (rows, plan)
+}
+
+/// What needs a look, most pressing first, a row each.
+fn alerts(i: &Input, c: &Ctx, v: Verdict) -> Vec<Row> {
+    let (st, x) = (i.st, i.x);
+    let repeats = i.cfg.thresholds.stuck_repeats;
+    let warn = Style::new().fg(Color::Yellow);
+    let loud = warn.add_modifier(Modifier::BOLD);
+    let mut rows = Vec::new();
+    if let Some(msg) = &st.needs_you {
+        rows.push(vec![c.span(
+            format!("◉ {msg}"),
+            verdict_style(Verdict::NeedsYou).remove_modifier(Modifier::REVERSED),
+        )]);
+    }
     if v == Verdict::Stuck
         && let Some(why) = st.stuck_reason(repeats)
     {
         let burned = crate::bar::stuck_tokens(st, x, repeats)
             .map(|n| format!(" · {} tok while stuck", crate::bar::fmt_tokens(n)))
             .unwrap_or_default();
-        rows.push(vec![c.span(format!("↻ {why}{burned}"), verdict_style(v))]);
+        rows.push(vec![c.span(format!("↻ {why}{burned}"), warn)]);
+    }
+    if let Some(r) = st.risky.back() {
+        let mut s = format!(
+            "⚠ ran {} · {} · {}",
+            r.cmd,
+            r.rule,
+            age(i.now.saturating_sub(r.t))
+        );
+        if st.risky.len() > 1 {
+            s += &format!(" · +{} more", st.risky.len() - 1);
+        }
+        rows.push(vec![c.span(s, loud)]);
+    }
+    if let Some(s) = crate::conflicts::summary(&x.conflicts) {
+        rows.push(vec![c.span(s, loud)]);
     }
     if let Some(r) = st.redoing() {
         rows.push(vec![c.span(
             format!("⟲ redoing work since compaction · {}× · {}", r.n, r.last),
-            Style::new().fg(Color::Yellow),
+            warn,
         )]);
     }
-    let flags = st.turn_flags();
-    for f in flags.iter().take(3) {
+    for f in st.turn_flags() {
         let file = std::path::Path::new(&f.path)
             .file_name()
             .map_or(f.path.as_str(), |n| n.to_str().unwrap_or(&f.path));
-        rows.push(vec![c.span(
-            format!("⚠ {} · {file}", f.kind),
-            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-        )]);
+        rows.push(vec![c.span(format!("⚠ {} · {file}", f.kind), loud)]);
     }
-    if flags.len() > 3 {
-        rows.push(vec![c.dim(format!("  +{} more", flags.len() - 3))]);
-    }
-    if let Some(msg) = &st.needs_you {
-        rows.push(vec![
-            c.span(format!("◉ {msg}"), verdict_style(Verdict::NeedsYou)),
-        ]);
-    }
-    if let Some(r) = &st.resume {
-        let mut t = "↻ resumed".to_string();
-        if let Some(ms) = r.away_ms {
-            t += &format!(" after {}", age(ms));
-        }
-        if r.cold == Some(true) {
-            t += " · cache cold";
-        }
-        if let Some(usd) = r.rebuild_usd {
-            t += &format!(" · ~${usd:.2} to rebuild");
-        }
-        rows.push(vec![if r.cold == Some(true) {
-            c.span(t, Style::new().fg(Color::Yellow))
-        } else {
-            c.dim(t)
-        }]);
-    }
-    let (done, total) = st.tasks_done();
-    if hidden(cfg, "tasks") {
-        // switched off: no checklist bar
-    } else if total == 0 {
-        if let Some(p) = plan {
-            let tail = format!(" {}/{} · {}", p.done, p.total, p.name);
-            let n = c.inner.saturating_sub(tail.width()).min(20);
-            rows.push(vec![
-                c.span(
-                    cells(p.done as f64 / p.total as f64, n, '▰', '▱'),
-                    Style::new().fg(Color::Cyan),
-                ),
-                Span::raw(tail),
-            ]);
-        }
-    } else {
-        let tail = format!(" {done}/{total} tasks");
-        let n = c.inner.saturating_sub(tail.width()).min(20);
-        rows.push(vec![
-            c.span(
-                cells(done as f64 / total as f64, n, '▰', '▱'),
-                Style::new().fg(Color::Cyan),
-            ),
-            Span::raw(tail),
-        ]);
-    }
-    if let Some(t) = st.now_task() {
-        rows.push(vec![
-            c.span("▸ now: ", Style::new().fg(Color::Cyan)),
-            Span::raw(t.subject.clone()),
-        ]);
+    if let Some(r) = st.resume.as_ref().filter(|r| r.cold == Some(true)) {
+        rows.push(vec![c.span(resumed(r), warn)]);
     }
     rows
+}
+
+/// `↻ resumed after 3h · cache cold · ~$0.40 to rebuild`.
+fn resumed(r: &crate::state::Resume) -> String {
+    let mut t = "↻ resumed".to_string();
+    if let Some(ms) = r.away_ms {
+        t += &format!(" after {}", age(ms));
+    }
+    if r.cold == Some(true) {
+        t += " · cache cold";
+    }
+    if let Some(usd) = r.rebuild_usd {
+        t += &format!(" · ~${usd:.2} to rebuild");
+    }
+    t
 }
 
 /// The subagents the panel lists: running and stale ones, plus the 3 most recent that finished
@@ -1080,274 +1233,241 @@ pub(crate) fn shown_agents(st: &State, expand: bool, now: u64) -> Vec<&crate::st
         .collect()
 }
 
-fn agents(st: &State, x: &Extras, c: &Ctx, view: View, now: u64) -> Vec<Row> {
-    let tok = |id: &str| {
-        let t = x.tokens.as_ref()?;
-        let l = if id == "main" {
+/// Who is doing what, and for how long. `a` adds each one's model and tokens, and every
+/// finished agent grouped by kind.
+fn agents(i: &Input, c: &Ctx, view: View) -> Vec<Row> {
+    let (st, now) = (i.st, i.now);
+    let ledger = |id: &str| {
+        let t = i.x.tokens.as_ref()?;
+        if id == "main" {
             Some(&t.main)
         } else {
             t.agents.get(id)
-        }?;
-        (l.total() > 0).then(|| format!(" · {} tok", fmt_tokens(l.total())))
+        }
     };
     let model = |id: &str| {
-        let t = x.tokens.as_ref()?;
-        let l = if id == "main" {
-            Some(&t.main)
-        } else {
-            t.agents.get(id)
-        }?;
-        let m = l.last_model.as_deref().filter(|m| *m != "unknown")?;
-        Some(c.dim(format!("{} · ", crate::tokens::short_model(m))))
+        let m = ledger(id)?.last_model.as_deref()?;
+        (m != "unknown").then(|| crate::tokens::short_model(m))
+    };
+    // `opus-5-6  957k  ` before the time, only while expanded.
+    let more = |id: &str| {
+        let mut out = String::new();
+        if view.expand_agents {
+            out.extend(model(id).map(|m| m + "  "));
+            let n = ledger(id).map_or(0, |l| l.total());
+            if n > 0 {
+                out += &format!("{}  ", fmt_tokens(n));
+            }
+        }
+        out
     };
     let Some(main) = st.agents.first() else {
         return vec![vec![c.dim("no activity yet")]];
     };
-    let subs: Vec<_> = st.agents.iter().skip(1).collect();
     let shown = shown_agents(st, view.expand_agents, now);
     let name_w = std::iter::once(4)
         .chain(shown.iter().map(|a| a.kind.width()))
         .max()
         .unwrap_or(4)
         .min(12);
-    let pad = |s: &str| format!("{s:<name_w$}");
-
-    let spin = c.span(spinner(now).to_string(), Style::new().fg(Color::Cyan));
-    let main_glyph = if st.turn_active {
-        spin.clone()
-    } else {
-        c.dim("◌")
+    let bold = Style::new().add_modifier(Modifier::BOLD);
+    let spin = || c.span(spinner(now).to_string(), Style::new().fg(Color::Cyan));
+    let line = |glyph: Span<'static>, name: Span<'static>, act: Span<'static>, right: String| {
+        let left = vec![glyph, Span::raw(" "), name, Span::raw("  "), act];
+        ends(c, left, vec![c.dim(right.trim_end().to_string())])
     };
+    let pad = |s: &str| format!("{:<name_w$}", crate::event::truncate(s, name_w));
+
     // The command running now, with its timer; otherwise thinking or idle.
-    let main_act = match (st.tool_running(main, now), st.turn_active) {
-        (Some(ms), _) => format!("{} · {}", main.act.as_deref().unwrap_or("working"), dur(ms)),
-        (None, true) if st.background > 0 => format!("{} in background", st.background),
-        (None, true) => "thinking…".into(),
-        (None, false) => "idle".into(),
-    };
-    let mut rows = vec![vec![
-        main_glyph,
-        Span::raw(" "),
-        c.span(
-            format!("{:<w$}", "main", w = name_w + 2),
-            Style::new().add_modifier(Modifier::BOLD),
+    let (act, time) = match (st.tool_running(main, now), st.turn_active) {
+        (Some(ms), _) => (
+            Span::raw(act_words(main.act.as_deref().unwrap_or("working"))),
+            dur(ms),
         ),
-        Span::raw(" "),
-        model("main").unwrap_or_default(),
-        Span::raw(main_act),
-        c.dim(tok("main").unwrap_or_default()),
-    ]];
-
+        (None, true) if st.background > 0 => (
+            Span::raw(format!("{} in background", st.background)),
+            String::new(),
+        ),
+        (None, true) => (c.dim("thinking…"), String::new()),
+        (None, false) => (c.dim("idle"), String::new()),
+    };
+    let glyph = if st.turn_active { spin() } else { c.dim("◌") };
+    let mut rows = vec![line(
+        glyph,
+        c.span(pad("main"), bold),
+        act,
+        more("main") + &time,
+    )];
     // Background subagents already have rows below; list shells, monitors, workflows.
     for b in st
         .background_names
         .iter()
         .filter(|b| !b.starts_with("subagent"))
     {
-        rows.push(vec![c.dim(format!("  ↳ {b}"))]);
+        rows.push(vec![c.dim(format!("↳ {b}"))]);
     }
     for k in &st.crons {
-        rows.push(vec![c.dim(format!("  ◷ {k}"))]);
+        rows.push(vec![c.dim(format!("◷ {k}"))]);
     }
 
-    let first_sub = rows.len();
     for a in shown.iter() {
-        let (glyph, text) = match st.agent_status(a, now) {
+        let took = || dur(a.ended_t.unwrap_or(a.last_t).saturating_sub(a.started));
+        let doing = || act_words(a.act.as_deref().unwrap_or(""));
+        let (glyph, act, time) = match st.agent_status(a, now) {
             AgentStatus::Running => (
-                spin.clone(),
-                format!(
-                    "{} · {} call{} · {}{}",
-                    match st.tool_running(a, now) {
-                        Some(ms) =>
-                            format!("{} {}", a.act.as_deref().unwrap_or("working"), dur(ms)),
-                        None if a.calls == 0 => "starting".into(),
-                        None => "thinking…".into(),
-                    },
-                    a.calls,
-                    if a.calls == 1 { "" } else { "s" },
-                    dur(now.saturating_sub(a.started)),
-                    tok(&a.id).unwrap_or_default()
-                ),
+                spin(),
+                match st.tool_running(a, now) {
+                    Some(_) => Span::raw(doing()),
+                    None if a.calls == 0 => c.dim("starting"),
+                    None => c.dim("thinking…"),
+                },
+                dur(now.saturating_sub(a.started)),
             ),
             AgentStatus::Done => (
                 c.span("✓", Style::new().fg(Color::Green)),
-                match &a.result {
-                    Some(r) => format!(
-                        "done {}{} · {r}",
-                        dur(a.ended_t.unwrap_or(a.last_t).saturating_sub(a.started)),
-                        tok(&a.id).unwrap_or_default()
-                    ),
-                    None => format!(
-                        "done {}{}",
-                        dur(a.ended_t.unwrap_or(a.last_t).saturating_sub(a.started)),
-                        tok(&a.id).unwrap_or_default()
-                    ),
-                },
+                c.dim(a.result.clone().unwrap_or_else(|| "done".into())),
+                took(),
             ),
             AgentStatus::Idle => (
                 c.dim("◌"),
-                format!(
-                    "idle {}{}",
-                    age(now.saturating_sub(a.idle.unwrap_or(a.last_t))),
-                    tok(&a.id).unwrap_or_default()
-                ),
+                c.dim("idle"),
+                age(now.saturating_sub(a.idle.unwrap_or(a.last_t))),
             ),
             AgentStatus::Stale => (
                 c.span("?", Style::new().fg(Color::Yellow)),
-                format!(
-                    "stale {} · {}",
-                    age(now.saturating_sub(a.last_t)),
-                    a.act.as_deref().unwrap_or("")
-                ),
+                c.dim(format!("quiet  {}", doing())),
+                age(now.saturating_sub(a.last_t)),
             ),
         };
-        rows.push(vec![
-            Span::raw(""),
+        rows.push(line(
             glyph,
-            Span::raw(" "),
-            Span::raw(pad(&crate::event::truncate(&a.kind, name_w))),
-            Span::raw(" "),
-            model(&a.id).unwrap_or_default(),
-            Span::raw(text),
-        ]);
+            Span::raw(pad(&a.kind)),
+            act,
+            more(&a.id) + &time,
+        ));
     }
-    let ledger = |id: &str| x.tokens.as_ref().and_then(|t| t.agents.get(id));
-    let toks = |ids: &[&crate::state::Agent]| -> u64 {
-        ids.iter()
-            .filter_map(|a| ledger(&a.id))
-            .map(|l| l.total())
-            .sum()
-    };
-    let tok_part = |n: u64| {
-        if n > 0 {
-            format!(" · {} tok", fmt_tokens(n))
+    let subs = || st.agents.iter().skip(1);
+    let folded = subs().count() - shown.len();
+    if !view.expand_agents {
+        if folded > 0 {
+            // One quiet count; the kinds and tokens live behind `a`.
+            rows.push(vec![c.dim(format!("✓ {folded} more done"))]);
+        }
+        return rows;
+    }
+    // One row per (kind, model), newest group first; instant no-call helpers fold together.
+    let mut all: Vec<&crate::state::Agent> = subs().filter(|a| a.done).collect();
+    all.sort_by_key(|a| std::cmp::Reverse(a.ended_t.unwrap_or(a.last_t)));
+    let mut groups: Vec<((String, String), Vec<&crate::state::Agent>)> = vec![];
+    let mut helpers = 0;
+    for a in all {
+        if a.calls == 0 && a.ended_t.unwrap_or(a.last_t) < a.started + 1_000 {
+            helpers += 1;
+            continue;
+        }
+        let key = (a.kind.clone(), model(&a.id).unwrap_or_default());
+        match groups.iter_mut().find(|g| g.0 == key) {
+            Some(g) => g.1.push(a),
+            None => groups.push((key, vec![a])),
+        }
+    }
+    let times = |n: usize| {
+        if n > 1 {
+            format!("  ×{n}")
         } else {
             String::new()
         }
     };
-    let mut fold = None;
-    if view.expand_agents {
-        // One row per (kind, model), newest group first; instant no-call helpers fold together.
-        let is_helper = |a: &crate::state::Agent| {
-            a.calls == 0 && a.ended_t.unwrap_or(a.last_t) < a.started + 1_000
-        };
-        let mut all: Vec<&crate::state::Agent> = subs.iter().copied().filter(|a| a.done).collect();
-        all.sort_by_key(|a| std::cmp::Reverse(a.ended_t.unwrap_or(a.last_t)));
-        let mut groups: Vec<((String, String), Vec<&crate::state::Agent>)> = vec![];
-        let mut helpers = 0;
-        for a in all {
-            if is_helper(a) {
-                helpers += 1;
-                continue;
-            }
-            let m = ledger(&a.id)
-                .and_then(|l| l.last_model.as_deref())
-                .filter(|m| *m != "unknown")
-                .map(crate::tokens::short_model)
-                .unwrap_or_default();
-            let key = (a.kind.clone(), m);
-            match groups.iter_mut().find(|g| g.0 == key) {
-                Some(g) => g.1.push(a),
-                None => groups.push((key, vec![a])),
-            }
-        }
-        let n_x = |n: usize| {
-            if n > 1 {
-                format!("{n}× ")
+    let mut done = |name: String, right: String| {
+        let tick = c.span("✓ ", Style::new().fg(Color::Green));
+        rows.push(ends(c, vec![tick, c.dim(name)], vec![c.dim(right)]));
+    };
+    for ((kind, m), g) in &groups {
+        let toks: u64 = g
+            .iter()
+            .filter_map(|a| ledger(&a.id))
+            .map(|l| l.total())
+            .sum();
+        let time: u64 = g
+            .iter()
+            .map(|a| a.ended_t.unwrap_or(a.last_t).saturating_sub(a.started))
+            .sum();
+        let mut right = String::new();
+        for part in [
+            m.clone(),
+            if toks > 0 {
+                fmt_tokens(toks)
             } else {
                 String::new()
+            },
+        ] {
+            if !part.is_empty() {
+                right += &format!("{part}  ");
             }
-        };
-        let mut line = |text: String| {
-            rows.push(vec![
-                Span::raw(""),
-                c.span("✓", Style::new().fg(Color::Green)),
-                Span::raw(format!(" {text}")),
-            ])
-        };
-        for ((kind, m), g) in &groups {
-            let time: u64 = g
-                .iter()
-                .map(|a| a.ended_t.unwrap_or(a.last_t).saturating_sub(a.started))
-                .sum();
-            let m = if m.is_empty() {
-                String::new()
-            } else {
-                format!(" · {m}")
-            };
-            line(format!(
-                "{}{kind}{m}{} · {}",
-                n_x(g.len()),
-                tok_part(toks(g)),
-                dur(time)
-            ));
         }
-        if helpers > 0 {
-            line(format!("{}helpers", n_x(helpers)));
-        }
-    } else if subs.len() > shown.len() {
-        // One quiet count; the kinds and tokens live behind `a`.
-        fold = Some(vec![
-            c.dim(format!("└─ ✓ {} done (a)", subs.len() - shown.len())),
-        ]);
+        done(format!("{kind}{}", times(g.len())), right + &dur(time));
     }
-    let last = rows.len().saturating_sub(1);
-    for (i, r) in rows.iter_mut().enumerate().skip(first_sub) {
-        r[0] = c.dim(if i == last && fold.is_none() {
-            "└─"
-        } else {
-            "├─"
-        });
+    if helpers > 0 {
+        done(format!("helpers{}", times(helpers)), String::new());
     }
-    rows.extend(fold);
     rows
 }
 
-/// Open errors one by one; fixed ones fold into a count (listed with `e`), with the time
-/// failed calls took and the files read twice.
-fn errors(st: &State, c: &Ctx, view: View, now: u64) -> Vec<Row> {
+/// The keys that work on the agents box, while there's something for them to do.
+fn agent_hints(i: &Input, c: &Ctx, view: View, p: Pane) -> Pane {
+    if i.st.agents.len() < 2 {
+        return p;
+    }
+    let shown = shown_agents(i.st, view.expand_agents, i.now);
+    let p = if shown.iter().any(|a| a.done) || view.expand_agents {
+        p.hint(c, "c", "clear")
+    } else {
+        p
+    };
+    p.hint(c, "a", if view.expand_agents { "less" } else { "all" })
+}
+
+/// Open errors one by one; the box goes away once they're fixed. `e` lists the fixed ones too,
+/// with what the failures cost.
+fn errors(i: &Input, c: &Ctx, view: View) -> Vec<Row> {
+    let st = i.st;
     let mut errs: Vec<&ErrorRec> = st.errors.iter().collect();
     errs.sort_by_key(|e| std::cmp::Reverse(e.last_t));
     let (open, fixed): (Vec<_>, Vec<_>) = errs.into_iter().partition(|e| e.resolved_t.is_none());
     let max = if view.expand_errors { 15 } else { 5 };
-    let text = |e: &ErrorRec| {
-        let w = sig_words(e);
-        if e.msg.is_empty() || e.msg == w {
-            w
-        } else {
-            format!("{w} · {}", e.msg)
-        }
-    };
-    let when = |e: &ErrorRec| format!(" {:<3}  ", age(now.saturating_sub(e.last_t)));
+    let ago = |e: &ErrorRec| c.dim(age(i.now.saturating_sub(e.last_t)));
     let mut rows = Vec::new();
     for e in open.iter().take(max) {
-        rows.push(vec![
-            c.span("✗", Style::new().fg(Color::Red)),
-            Span::raw(when(e)),
-            Span::raw(text(e)),
-        ]);
-        if e.retries > 0 {
-            rows.push(vec![
-                c.dim(format!("       ↻ retried {}× · still failing", e.retries)),
-            ]);
+        let what = sig_words(e);
+        let mut left = vec![
+            c.span("✗ ", Style::new().fg(Color::Red)),
+            Span::raw(what.clone()),
+        ];
+        if !e.msg.is_empty() && e.msg != what {
+            left.push(c.dim(format!("  {}", e.msg)));
         }
+        let mut right = Vec::new();
+        if e.retries > 0 {
+            let n = format!("×{}  ", e.retries + 1);
+            right.push(c.span(n, Style::new().fg(Color::Yellow)));
+        }
+        right.push(ago(e));
+        rows.push(ends(c, left, right));
     }
     if open.len() > max {
-        rows.push(vec![c.dim(format!("… {} older (e)", open.len() - max))]);
+        rows.push(vec![c.dim(format!("+{} older", open.len() - max))]);
     }
-    if view.expand_errors {
-        for e in fixed.iter().take(max) {
-            rows.push(vec![c.dim(format!(
-                " {}{} · passed on retry",
-                when(e),
-                text(e)
-            ))]);
-        }
+    if !view.expand_errors {
+        return rows;
+    }
+    for e in fixed.iter().take(max) {
+        let left = vec![
+            c.span("✓ ", Style::new().fg(Color::Green)),
+            c.dim(format!("{}  passed on retry", sig_words(e))),
+        ];
+        rows.push(ends(c, left, vec![ago(e)]));
     }
     let mut parts = Vec::new();
-    if !fixed.is_empty() {
-        parts.push(format!("{} fixed", fixed.len()));
-    }
     let time: u64 = st.errors.iter().map(|e| e.time_ms).sum();
     if time >= 1000 {
         parts.push(format!("{} on failed calls", dur(time)));
@@ -1357,39 +1477,25 @@ fn errors(st: &State, c: &Ctx, view: View, now: u64) -> Vec<Row> {
         parts.push(format!("{} file{s} read twice", st.reread));
     }
     if rows.is_empty() {
-        parts.insert(
-            0,
-            if fixed.is_empty() {
-                "no errors"
-            } else {
-                "no open errors"
-            }
-            .into(),
-        );
+        parts.insert(0, "no errors".into());
     }
     if !parts.is_empty() {
-        let hint = if !fixed.is_empty() && !view.expand_errors {
-            " (e)"
-        } else {
-            ""
-        };
-        rows.push(vec![c.dim(format!("{}{hint}", parts.join(" · ")))]);
+        rows.push(vec![c.dim(parts.join(" · "))]);
     }
     rows
 }
 
-fn meter(name: &str, pct: Option<f64>, tail: String, cfg: &Config, c: &Ctx) -> Option<Row> {
-    let p = pct?;
-    let label = format!(" {p:.0}%{tail}");
-    let n = c
-        .inner
-        .saturating_sub(name.width().max(4) + label.width())
-        .min(20);
-    Some(vec![
-        Span::raw(format!("{name:<4}")),
-        c.span(cells(p / 100.0, n, '▰', '▱'), level(p, cfg)),
-        Span::raw(label),
-    ])
+fn error_hints(i: &Input, c: &Ctx, view: View, p: Pane) -> Pane {
+    let fixed =
+        i.st.errors
+            .iter()
+            .filter(|e| e.resolved_t.is_some())
+            .count();
+    match (view.expand_errors, fixed) {
+        (true, _) => p.hint(c, "e", "less"),
+        (_, 0) => p,
+        (_, n) => p.hint(c, "e", format!("{n} fixed")),
+    }
 }
 
 const TREND_MS: u64 = 30 * 60_000;
@@ -1451,118 +1557,150 @@ fn rate(pts: &[(u64, f64)]) -> Option<f64> {
     (span >= 10 * 60_000).then(|| ((last.1 - first.1) / (span as f64 / 3.6e6)).max(0.0))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn usage(st: &State, u: &Usage, x: &Extras, cfg: &Config, c: &Ctx, now: u64) -> Vec<Row> {
+/// Meters for context and each limit, then warnings, then the session's totals.
+fn usage(i: &Input, c: &Ctx) -> Vec<Row> {
+    let (st, u, x, cfg, now) = (i.st, i.u, i.x, i.cfg, i.now);
     let window = Window::of_session(u, x.app, x.tokens.as_ref());
-    let mut ctx_tail = u.ctx_used.map_or(String::new(), |used| {
-        format!("  {}/{}", tokens_k(used), tokens_k(window.size))
-    });
-    if let Some(t) = trend(&recent(&x.samples, |s| s.ctx)) {
-        ctx_tail += &format!(" {t}");
+    let reset = |l: &Limit| {
+        if l.resets_at > 0 {
+            countdown(l.resets_at, now)
+        } else {
+            String::new()
+        }
+    };
+    let mut meters: Vec<(&str, f64, String)> = Vec::new();
+    if let Some(p) = u.ctx_pct {
+        let used = u.ctx_used.map_or(String::new(), |n| {
+            format!("{}/{}", tokens_k(n), tokens_k(window.size))
+        });
+        meters.push(("ctx", p, used));
     }
-    let mut rows = Vec::new();
-    // The warning that matters most leads the section.
+    for (name, l) in [("5h", &u.five_h), ("7d", &u.seven_d)] {
+        meters.extend(l.as_ref().map(|l| (name, l.pct, reset(l))));
+    }
+    if let Some(s) = &u.spend {
+        let parts = [s.dollars(), s.period.clone(), Some(reset(&s.limit))];
+        let note: Vec<String> = parts
+            .into_iter()
+            .flatten()
+            .filter(|p| !p.is_empty())
+            .collect();
+        meters.push(("spend", s.limit.pct, note.join(" ")));
+    }
+    let name_w = meters.iter().map(|m| m.0.width()).max().unwrap_or(0) + 2;
+    let mut note_w = meters.iter().map(|m| m.2.width()).max().unwrap_or(0);
+    // `name ■■■■····  71%  note`: the bar takes what's left, and wins over the notes.
+    let bar = |note_w: usize| {
+        let gap = if note_w > 0 { 2 } else { 0 };
+        c.inner.saturating_sub(name_w + 6 + gap + note_w)
+    };
+    if bar(note_w) < 8 {
+        note_w = 0;
+    }
+    let mut rows: Vec<Row> = Vec::new();
+    for (name, pct, note) in meters {
+        let mut row = vec![Span::raw(format!("{name:<name_w$}"))];
+        row.extend(boxes::meter(pct, bar(note_w), cfg, c));
+        row.push(c.span(
+            format!("  {pct:>3.0}%"),
+            Style::new().add_modifier(Modifier::BOLD),
+        ));
+        if note_w > 0 {
+            row.push(c.dim(format!("  {note:>note_w$}")));
+        }
+        rows.push(row);
+    }
+
+    let warn = Style::new().fg(Color::Yellow);
+    let loud = warn.add_modifier(Modifier::BOLD);
+    let soon = x.compacts_in.filter(|n| *n <= crate::bar::COMPACT_SOON);
+    if st.agents.first().is_some_and(|a| st.compacting(a, now)) {
+        rows.push(vec![c.span("⟲ compacting now", warn)]);
+    } else if let (Some(n), Some(_)) = (soon, window.at(cfg)) {
+        let s = if n == 1 { "" } else { "s" };
+        rows.push(vec![c.span(format!("▲ compacts in ~{n} turn{s}"), warn)]);
+    }
     if let Some(eta) = x.burn_eta {
-        rows.push(vec![c.span(
-            format!("▲ at this pace: 5h limit in ~{}", age(eta)),
-            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-        )]);
+        let t = format!("▲ at this pace: 5h limit in ~{}", age(eta));
+        rows.push(vec![c.span(t, loud)]);
     }
     if let Some(eta) = x.week_eta {
         let at = now + eta;
-        rows.push(vec![c.span(
-            format!(
-                "▲ 7d runs out {} ~{} at this pace",
-                local_weekday(at),
-                local_hhmm(at)
-            ),
-            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-        )]);
+        let t = format!(
+            "▲ 7d runs out {} ~{} at this pace",
+            local_weekday(at),
+            local_hhmm(at)
+        );
+        rows.push(vec![c.span(t, loud)]);
     }
-    rows.extend(meter("ctx", u.ctx_pct, ctx_tail, cfg, c));
-    // Only under a ctx meter: without the statusline it would hang under another row.
-    let start = x
-        .tokens
-        .as_ref()
-        .filter(|_| u.ctx_pct.is_some())
-        .map_or(0, |t| t.main.start);
-    if let Some((text, large)) = start_note(start, window.size) {
-        let text = format!("    {text}");
-        rows.push(vec![if large {
-            c.span(text, Style::new().fg(Color::Yellow))
-        } else {
-            c.dim(text)
-        }]);
+    if let Some((from, to)) = x.tokens.as_ref().and_then(|t| t.drop_alert()) {
+        let t = format!(
+            "⚠ cache hit fell {:.0}% → {:.0}% · compaction or a changed prompt",
+            from * 100.0,
+            to * 100.0
+        );
+        rows.push(vec![c.span(t, warn)]);
     }
-    let soon = x.compacts_in.filter(|n| *n <= crate::bar::COMPACT_SOON);
-    let compacting = st.agents.first().is_some_and(|a| st.compacting(a, now));
-    if compacting {
-        rows.push(vec![c.span(
-            "    ⟲ compacting now".to_string(),
-            Style::new().fg(Color::Yellow),
-        )]);
-    } else if let (Some(n), Some(at)) = (soon, window.at(cfg)) {
-        let s = if n == 1 { "" } else { "s" };
-        rows.push(vec![c.span(
-            format!("    compacts in ~{n} turn{s} · {at}"),
-            Style::new().fg(Color::Yellow),
-        )]);
-    } else if u.ctx_pct.is_some() {
-        rows.push(vec![c.dim(format!("    {}", window.note(cfg)))]);
-    }
-    if let Some(t) = st.compacted_at.filter(|_| !compacting) {
-        rows.push(vec![c.dim(format!("    ⟲ compacted {}", local_hhmm(t)))]);
-    }
-    let lim = |l: Option<Limit>| {
-        l.map(|l| {
-            if l.resets_at > 0 {
-                format!("  {}", countdown(l.resets_at, now).replacen('↺', "↺ ", 1))
-            } else {
-                String::new()
-            }
-        })
-    };
-    rows.extend(meter(
-        "5h",
-        u.five_h.map(|l| l.pct),
-        lim(u.five_h).unwrap_or_default(),
-        cfg,
-        c,
-    ));
-    rows.extend(meter(
-        "7d",
-        u.seven_d.map(|l| l.pct),
-        lim(u.seven_d).unwrap_or_default(),
-        cfg,
-        c,
-    ));
-    if let Some(s) = &u.spend {
-        let mut tail = String::new();
-        for part in [s.dollars(), s.period.clone()].into_iter().flatten() {
-            tail += if tail.is_empty() { "  " } else { " " };
-            tail += &part;
+    // The session box has the same numbers and more.
+    if !cfg.panel_on("session") {
+        let totals = totals(i, c);
+        if !rows.is_empty() && !totals.is_empty() {
+            rows.push(Vec::new());
         }
-        tail += &lim(Some(s.limit)).unwrap_or_default();
-        rows.extend(meter("spend ", Some(s.limit.pct), tail, cfg, c));
+        rows.extend(totals);
     }
     rows
 }
 
-/// Model, effort, mode, worktree, PR and line counts in one dim row; each part only when known.
-/// The latest risky command that ran, and how many older ones are kept.
-fn risky_row(st: &State, c: &Ctx, now: u64) -> Option<Row> {
-    let r = st.risky.back()?;
-    let mut s = format!(
-        "⚠ ran {} · {} · {}",
-        r.cmd,
-        r.rule,
-        age(now.saturating_sub(r.t))
-    );
-    if st.risky.len() > 1 {
-        s += &format!(" · +{} more", st.risky.len() - 1);
+/// Cost, tokens, time and tests side by side, or in pairs when narrow.
+fn totals(i: &Input, c: &Ctx) -> Vec<Row> {
+    let (st, u) = (i.st, i.u);
+    let bold = Style::new().add_modifier(Modifier::BOLD);
+    let mut cells: Vec<(&str, Span<'static>)> = Vec::new();
+    if let Some(cost) = u.cost_usd {
+        cells.push(("cost", c.span(format!("${cost:.2}"), bold)));
     }
-    let warn = Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD);
-    Some(vec![c.span(s, warn)])
+    let tok = i.x.tokens.as_ref().map_or(0, |t| t.total().total());
+    if tok > 0 {
+        cells.push(("tokens", c.span(fmt_tokens(tok), bold)));
+    }
+    let wall = wall(i);
+    if wall > 0 {
+        cells.push(("time", c.span(dur(wall), bold)));
+    }
+    cells.extend(tests_span(st, c).map(|t| ("tests", t)));
+    let per = if c.inner >= 54 { 4 } else { 2 };
+    let cw = c.inner / per;
+    cells
+        .chunks(per)
+        .map(|line| {
+            let mut row = Vec::new();
+            for (name, value) in line {
+                let cell = vec![c.dim(format!("{name} ")), value.clone()];
+                let pad = cw.saturating_sub(row_width(&cell)).max(1);
+                row.extend(cell);
+                row.push(Span::raw(" ".repeat(pad)));
+            }
+            row
+        })
+        .collect()
+}
+
+/// The last whole test run: `✓ 70`, or `✗ 2/69` in red.
+fn tests_span(st: &State, c: &Ctx) -> Option<Span<'static>> {
+    let r = st.headline_run()?;
+    Some(if r.fail > 0 {
+        let t = format!("✗ {}/{}", r.fail, r.pass + r.fail);
+        c.span(t, Style::new().fg(Color::Red))
+    } else {
+        c.span(format!("✓ {}", r.pass), Style::new().fg(Color::Green))
+    })
+}
+
+/// How long the session has run, ms.
+fn wall(i: &Input) -> u64 {
+    let seen = i.st.last_t.saturating_sub(i.st.first_t);
+    i.u.duration_ms.unwrap_or(seen)
 }
 
 pub(crate) const BYPASS: &str = "bypass permissions";
@@ -1589,20 +1727,29 @@ pub(crate) fn pr_label(pr: &crate::usage::Pr) -> String {
         .into()
 }
 
-fn badges(st: &State, u: &Usage, c: &Ctx) -> Option<Row> {
-    let mut parts: Vec<Span<'static>> = Vec::new();
-    parts.extend(u.model.clone().map(|m| c.dim(m)));
-    parts.extend(u.effort.clone().map(|e| c.dim(e)));
+/// `Opus 5.6 · xhigh · fast`, for the header's edge; each part only when known.
+fn badges(st: &State, u: &Usage, x: &Extras, c: &Ctx) -> Option<Row> {
+    let used = || {
+        let m = x.tokens.as_ref()?.main.last_model.as_deref()?;
+        (m != "unknown" && st.first_t > 0).then(|| crate::tokens::short_model(m))
+    };
+    let mut parts: Vec<String> = Vec::new();
+    parts.extend(u.model.clone().or_else(used));
+    parts.extend(u.effort.clone());
     if u.fast {
-        parts.push(c.dim("fast"));
+        parts.push("fast".into());
     }
-    match mode_label(st) {
-        Some(m) if m == BYPASS => {
-            parts.push(c.span(m, Style::new().fg(Color::Red).add_modifier(Modifier::BOLD)))
-        }
-        m => parts.extend(m.map(|m| c.dim(m))),
+    (!parts.is_empty()).then(|| vec![c.dim(parts.join(" · "))])
+}
+
+/// Worktree, pull request and line counts, for the session box.
+fn changes(u: &Usage, c: &Ctx) -> Row {
+    let mut parts: Vec<Span<'static>> = Vec::new();
+    if let (Some(a), Some(r)) = (u.lines_added, u.lines_removed)
+        && a + r > 0
+    {
+        parts.push(Span::raw(format!("+{a} −{r}")));
     }
-    parts.extend(u.worktree.as_ref().map(|w| c.dim(format!("⎇ {w}"))));
     if let Some(pr) = &u.pr {
         let style = match pr.review_state.as_deref() {
             None => Style::new(),
@@ -1612,22 +1759,15 @@ fn badges(st: &State, u: &Usage, c: &Ctx) -> Option<Row> {
         };
         parts.push(c.span(pr_label(pr), style));
     }
-    if let (Some(a), Some(r)) = (u.lines_added, u.lines_removed)
-        && a + r > 0
-    {
-        parts.push(c.dim(format!("+{a} −{r}")));
-    }
-    if parts.is_empty() {
-        return None;
-    }
+    parts.extend(u.worktree.as_ref().map(|w| Span::raw(format!("⎇ {w}"))));
     let mut row = Vec::new();
-    for (i, p) in parts.into_iter().enumerate() {
-        if i > 0 {
+    for (k, p) in parts.into_iter().enumerate() {
+        if k > 0 {
             row.push(c.dim(" · "));
         }
         row.push(p);
     }
-    Some(row)
+    row
 }
 
 /// Cold warning and recent miss for the cache row; empty when there's nothing to say.
@@ -1653,113 +1793,84 @@ fn cache_suffix(u: &Usage, now: u64) -> String {
     out
 }
 
-/// Cost, tokens and cache, tests, time: a short ledger, cost first.
-fn session(st: &State, u: &Usage, x: &Extras, cfg: &Config, c: &Ctx, now: u64) -> Vec<Row> {
+/// The session in detail: what it cost, how well the cache works, where the time went, and how
+/// its context fills. Off by default; `usage` has the totals.
+fn session(i: &Input, c: &Ctx) -> Vec<Row> {
+    let (st, u, x, cfg) = (i.st, i.u, i.x, i.cfg);
     let mut rows = Vec::new();
+    let row = |label: &str, value: String| vec![c.dim(format!("{label:<9}")), Span::raw(value)];
+    // Half a sparkline misleads.
+    let fits = |text: &str, spark: &str| 10 + text.width() + spark.width() <= c.inner;
     if let Some(cost) = u.cost_usd {
         let (done, _) = st.tasks_done();
         let mut text = format!("${cost:.2}");
         if done > 0 {
-            text += &format!(" · ${:.2}/task done", cost / done as f64);
+            text += &format!(" · ${:.2}/task", cost / done as f64);
         }
         let costs = recent(&x.samples, |s| s.cost);
         if let Some(r) = rate(&costs) {
             text += &format!(" · ${r:.2}/h");
         }
-        if let Some(t) = trend(&costs) {
+        if let Some(t) = trend(&costs).filter(|t| fits(&text, t)) {
             text += &format!(" {t}");
         }
-        rows.push(vec![c.dim("cost    "), Span::raw(text)]);
+        rows.push(row("cost", text));
     }
     if let Some(t) = &x.tokens
         && t.total().total() > 0
     {
         let total = t.total();
-        let mut text = format!(
-            "{} · {} out",
-            fmt_tokens(total.total()),
-            fmt_tokens(total.output)
-        );
+        rows.push(row(
+            "tokens",
+            format!(
+                "{} · {} out",
+                fmt_tokens(total.total()),
+                fmt_tokens(total.output)
+            ),
+        ));
         if let Some(hit) = total.hit() {
-            text += &format!(" · cache {:.0}% hit", hit * 100.0);
+            let mut text = format!("{:.0}% hit", hit * 100.0);
             if x.app == crate::app::App::Claude
                 && let Some(saved) = crate::tokens::savings(&total, u.cost_usd, &cfg.prices)
             {
-                text += &format!(", saved ${saved:.2}");
+                text += &format!(" · saved ${saved:.2}");
             }
-            text += &cache_suffix(u, now);
-        }
-        rows.push(vec![c.dim("tokens  "), Span::raw(text)]);
-        if let Some((from, to)) = t.drop_alert() {
-            rows.push(vec![c.span(
-                format!(
-                    "⚠ cache hit fell {:.0}% → {:.0}% · compaction or a changed prompt",
-                    from * 100.0,
-                    to * 100.0
-                ),
-                Style::new().fg(Color::Yellow),
-            )]);
+            rows.push(row("cache", text + &cache_suffix(u, i.now)));
         }
     }
-    for d in &x.quality {
-        rows.push(vec![
-            c.span(format!("⚠ {}", d.text()), Style::new().fg(Color::Yellow)),
-        ]);
-    }
-    if let Some(last) = st.headline_run() {
-        let mut row = vec![
-            c.dim("tests   "),
-            if last.fail > 0 {
-                c.span(
-                    format!("✗ {}/{}", last.fail, last.pass + last.fail),
-                    Style::new().fg(Color::Red),
-                )
-            } else {
-                c.span(format!("✓ {}", last.pass), Style::new().fg(Color::Green))
-            },
-        ];
+    if let Some(last) = tests_span(st, c) {
+        let mut line = vec![c.dim(format!("{:<9}", "tests")), last];
         let full: Vec<_> = st.test_runs.iter().filter(|r| !r.partial).collect();
         let runs: Vec<_> = full.iter().rev().take(10).rev().collect();
         if runs.len() > 1 {
             let vals: Vec<f64> = runs.iter().map(|r| f64::from(r.pass)).collect();
-            row.push(Span::raw(" · "));
+            line.push(Span::raw(" · "));
             for (r, bar) in runs.iter().zip(crate::bar::spark(&vals).chars()) {
                 let style = if r.fail > 0 {
                     Style::new().fg(Color::Red)
                 } else {
                     Style::new()
                 };
-                row.push(c.span(bar.to_string(), style));
+                line.push(c.span(bar.to_string(), style));
             }
-            row.push(c.dim(format!(" last {} runs", runs.len())));
+            line.push(c.dim(format!(" last {} runs", runs.len())));
         }
-        rows.push(row);
+        rows.push(line);
     }
-    if st.denied > 0 {
-        let last = st.last_denied.as_deref().unwrap_or("a call");
-        rows.push(vec![
-            c.dim("denied  "),
-            Span::raw(format!("{} by auto mode · last: {last}", st.denied)),
-        ]);
-    }
-    let wall = u
-        .duration_ms
-        .unwrap_or(st.last_t.saturating_sub(st.first_t));
+    let wall = wall(i);
     if wall > 0 {
         let sp = st.split(wall, u.api_duration_ms);
         // API time can overlap tool time; percentages are of whichever is larger.
         let total = wall.max(sp.claude + sp.tools + sp.waiting + sp.idle) as f64;
         let pct = |ms: u64| (ms as f64 * 100.0 / total).round();
+        let model = if x.app == crate::app::App::Claude {
+            "claude"
+        } else {
+            "model"
+        };
         let mut text = dur(wall);
         for (name, ms) in [
-            (
-                if x.app == crate::app::App::Claude {
-                    "claude"
-                } else {
-                    "model"
-                },
-                sp.claude,
-            ),
+            (model, sp.claude),
             ("tools", sp.tools),
             ("you", sp.waiting),
             ("idle", sp.idle),
@@ -1769,7 +1880,46 @@ fn session(st: &State, u: &Usage, x: &Extras, cfg: &Config, c: &Ctx, now: u64) -
                 text += &format!(" · {name} {:.0}%", pct(ms));
             }
         }
-        rows.push(vec![c.dim("time    "), Span::raw(text)]);
+        rows.push(row("time", text));
+    }
+    if u.ctx_pct.is_some() {
+        let window = Window::of_session(u, x.app, x.tokens.as_ref());
+        let mut text = window.note(cfg);
+        if let Some(t) = st.compacted_at {
+            text += &format!(" · last {}", local_hhmm(t));
+        }
+        if let Some(t) = trend(&recent(&x.samples, |s| s.ctx)).filter(|t| fits(&text, t)) {
+            text += &format!(" {t}");
+        }
+        rows.push(row("context", text));
+        let start = x.tokens.as_ref().map_or(0, |t| t.main.start);
+        if let Some((text, large)) = start_note(start, window.size) {
+            let mut line = row("", text);
+            if large {
+                line[1].style = c.s(Style::new().fg(Color::Yellow));
+            }
+            rows.push(line);
+        }
+    }
+    let diff = changes(u, c);
+    if !diff.is_empty() {
+        let mut line = vec![c.dim(format!("{:<9}", "changes"))];
+        line.extend(diff);
+        rows.push(line);
+    }
+    if st.denied > 0 {
+        let last = st.last_denied.as_deref().unwrap_or("a call");
+        rows.push(row(
+            "denied",
+            format!("{} by auto mode · last: {last}", st.denied),
+        ));
+    }
+    if let Some(r) = st.resume.as_ref().filter(|r| r.cold != Some(true)) {
+        rows.push(vec![c.dim(resumed(r))]);
+    }
+    for d in &x.quality {
+        let t = format!("⚠ {}", d.text());
+        rows.push(vec![c.span(t, Style::new().fg(Color::Yellow))]);
     }
     rows
 }
@@ -1873,6 +2023,23 @@ pub(crate) mod tests {
                 "line wider than {w}: {:?}",
                 to_plain(std::slice::from_ref(l))
             );
+        }
+        to_plain(&out)
+    }
+
+    /// Every box on, for what sits in the ones that are off by default.
+    fn all_on() -> Config {
+        Config {
+            show_panel: ["session", "turns", "git"].map(String::from).into(),
+            ..Config::default()
+        }
+    }
+
+    fn render_all(st: &State, u: &Usage, x: &Extras, w: u16, h: u16) -> String {
+        let view = View::default();
+        let out = lines(st, u, x, &all_on(), view, NOW, "12:41", w, h, false);
+        for l in &out {
+            assert!(l.width() <= w as usize, "wider than {w}: {l}");
         }
         to_plain(&out)
     }
@@ -2008,23 +2175,32 @@ pub(crate) mod tests {
     #[test]
     fn resume_row() {
         let (mut st, u) = multi();
-        assert!(!render(&st, &u, View::default(), 100, 30).contains("resumed"));
+        let x = Extras::default();
+        assert!(!render_all(&st, &u, &x, 90, 60).contains("resumed"));
         st.resume = Some(crate::state::Resume::default());
-        let out = render(&st, &u, View::default(), 100, 30);
+        let out = render_all(&st, &u, &x, 90, 60);
         assert!(
-            out.contains("↻ resumed\n") || out.contains("↻ resumed "),
+            out.contains("↻ resumed ") && !out.contains("resumed after"),
             "{out}"
         );
-        assert!(!out.contains("resumed after"));
+        let out = render(&st, &u, View::default(), 90, 60);
+        assert!(
+            !out.contains("resumed"),
+            "a warm resume needs no alert: {out}"
+        );
         st.resume = Some(crate::state::Resume {
             away_ms: Some(3 * 3_600_000),
             cold: Some(true),
             rebuild_usd: Some(0.4),
         });
-        let out = render(&st, &u, View::default(), 100, 30);
+        let out = render(&st, &u, View::default(), 90, 60);
         assert!(
             out.contains("↻ resumed after 3h · cache cold · ~$0.40 to rebuild"),
             "{out}"
+        );
+        assert_eq!(
+            render_all(&st, &u, &x, 90, 60).matches("resumed").count(),
+            1
         );
     }
 
@@ -2064,34 +2240,35 @@ pub(crate) mod tests {
         }
     }
 
-    fn badge_text(st: &State, u: &Usage) -> Option<String> {
+    fn text_of(row: &[Span]) -> String {
+        row.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn badges_and_changes() {
         let c = Ctx {
             color: true,
             inner: 60,
         };
-        badges(st, u, &c).map(|r| r.iter().map(|s| s.content.as_ref()).collect())
-    }
-
-    #[test]
-    fn badges_full_row() {
-        let st = State {
-            permission_mode: Some("auto".into()),
-            ..Default::default()
-        };
+        let u = badge_usage();
+        let b = badges(&State::default(), &u, &Extras::default(), &c).unwrap();
+        assert_eq!(text_of(&b), "Opus · high · fast");
         assert_eq!(
-            badge_text(&st, &badge_usage()).as_deref(),
-            Some("Opus · high · fast · auto mode · ⎇ wt · PR #14 approved · +156 −23")
+            text_of(&changes(&u, &c)),
+            "+156 −23 · PR #14 approved · ⎇ wt"
         );
-        let (st, mut u) = multi();
+        let (mut st, mut u) = multi();
+        st.permission_mode = Some("auto".into());
+        u.model = Some("Opus".into());
         u.pr = Some(crate::usage::Pr {
             number: 3,
             review_state: Some("changes_requested".into()),
             mr: true,
         });
-        let out = render(&st, &u, View::default(), 70, 40);
-        let l: Vec<_> = out.lines().collect();
-        assert!(l[2].contains("MR !3 changes requested"), "{out}");
-        assert!(!out.contains("pr      "), "{out}");
+        let out = render_all(&st, &u, &Extras::default(), 70, 60);
+        let top = out.lines().next().unwrap();
+        assert!(top.contains("┐Opus┌─┐auto mode┌─┐12:41┌─╮"), "{out}");
+        assert!(out.contains("changes  MR !3 changes requested"), "{out}");
     }
 
     #[test]
@@ -2105,43 +2282,53 @@ pub(crate) mod tests {
             }),
             ..Default::default()
         };
-        let out = render(&State::default(), &u, View::default(), 70, 40);
+        let out = render_all(&State::default(), &u, &Extras::default(), 70, 40);
         let l: Vec<_> = out.lines().collect();
+        assert!(l[0].contains("┐Opus┌"), "{out}");
         assert!(l[1].contains("– not tracked"), "{out}");
-        assert!(l[2].contains("Opus · PR #14 approved"), "{out}");
-        assert!(l[3].contains("new session or /reload-plugins"), "{out}");
+        assert!(l[2].contains("new session or /reload-plugins"), "{out}");
+        assert!(out.contains("PR #14 approved"), "{out}");
     }
 
     #[test]
     fn badges_modes() {
         let mode = |m: &str| {
-            let st = State {
+            mode_label(&State {
                 permission_mode: Some(m.into()),
                 ..Default::default()
-            };
-            badge_text(&st, &Usage::default())
+            })
         };
         assert_eq!(mode("default"), None);
         assert_eq!(mode("plan").as_deref(), Some("plan mode"));
         assert_eq!(mode("dontAsk").as_deref(), Some("don't-ask mode"));
         assert_eq!(mode("weird").as_deref(), Some("weird"));
-        let st = State {
-            permission_mode: Some("bypassPermissions".into()),
+        let (mut st, u) = multi();
+        st.permission_mode = Some("bypassPermissions".into());
+        let (x, cfg) = (Extras::default(), Config::default());
+        let out = lines(
+            &st,
+            &u,
+            &x,
+            &cfg,
+            View::default(),
+            NOW,
+            "12:41",
+            60,
+            40,
+            true,
+        );
+        let red = out[0].spans.iter().find(|s| s.content == BYPASS).unwrap();
+        assert_eq!(red.style.fg, Some(Color::Red));
+        let zero = Usage {
+            lines_added: Some(0),
+            lines_removed: Some(0),
             ..Default::default()
         };
         let c = Ctx {
             color: true,
             inner: 60,
         };
-        let row = badges(&st, &Usage::default(), &c).unwrap();
-        assert_eq!(row[0].content, "bypass permissions");
-        assert_eq!(row[0].style.fg, Some(Color::Red));
-        let both_zero = Usage {
-            lines_added: Some(0),
-            lines_removed: Some(0),
-            ..Default::default()
-        };
-        assert_eq!(badge_text(&State::default(), &both_zero), None);
+        assert!(changes(&zero, &c).is_empty());
     }
 
     #[test]
@@ -2149,7 +2336,12 @@ pub(crate) mod tests {
         let (st, u) = multi();
         insta::assert_snapshot!("narrow_40", render(&st, &u, View::default(), 40, 40));
         insta::assert_snapshot!("short_14", render(&st, &u, View::default(), 50, 14));
-        assert!(!render(&st, &u, View::default(), 50, 14).contains("├─ session"));
+        let short = render(&st, &u, View::default(), 50, 18);
+        assert!(
+            short.contains("┐usage┌") && !short.contains("cost"),
+            "{short}"
+        );
+        assert!(short.lines().count() <= 18, "{short}");
         render(&st, &u, View::default(), 30, 6);
         render(&st, &u, View::default(), 8, 3);
     }
@@ -2270,11 +2462,11 @@ pub(crate) mod tests {
                 &State::default(),
                 &u,
                 x,
-                &Config::default(),
+                &all_on(),
                 View::default(),
                 NOW,
                 "12:41",
-                100,
+                90,
                 40,
                 false,
             ))
@@ -2306,10 +2498,14 @@ pub(crate) mod tests {
         );
         assert!(cost.trim_end_matches([' ', '│']).ends_with('█'), "{cost}");
         assert_eq!(sparks(&cost), 12, "{cost}");
-        let ctx = row(&out, "ctx");
+        let ctx = row(&out, "context");
         assert!(ctx.contains(" ▁") && sparks(&ctx) == 12, "{ctx}");
         let flat = go(&mk(pts(true)));
-        assert_eq!(sparks(&row(&flat, "ctx")), 0, "flat ctx draws no sparkline");
+        assert_eq!(
+            sparks(&row(&flat, "context")),
+            0,
+            "flat ctx draws no sparkline"
+        );
         // Under 10 min of samples: no rate.
         let short = go(&mk(pts(false)
             .into_iter()
@@ -2347,17 +2543,17 @@ pub(crate) mod tests {
             }),
             ..Default::default()
         };
-        let text = render(&st, &u, View::default(), 80, 40);
+        let text = render_all(&st, &u, &Extras::default(), 80, 40);
         assert!(text.contains(" 104%  $520/$500 monthly"), "{text}");
         assert!(
-            text.contains("denied  2 by auto mode · last: $ rm -rf /tmp/build"),
+            text.contains("denied   2 by auto mode · last: $ rm -rf /tmp/build"),
             "{text}"
         );
         for l in text.lines() {
             assert_eq!(l.width(), 80, "{l}");
         }
         (st.denied, u.spend) = (0, None);
-        let text = render(&st, &u, View::default(), 80, 40);
+        let text = render_all(&st, &u, &Extras::default(), 80, 40);
         assert!(
             !text.contains("spend") && !text.contains("denied"),
             "{text}"
@@ -2369,7 +2565,7 @@ pub(crate) mod tests {
             st,
             &Usage::default(),
             x,
-            &Config::default(),
+            &all_on(),
             View::default(),
             NOW,
             "12:41",
@@ -2389,28 +2585,32 @@ pub(crate) mod tests {
             "{out}"
         );
         assert!(
-            out.contains("4m12s  23 calls  ✗ 2  $0.41  fix the panel"),
+            out.contains("  fix the panel  ") && out.contains("✗ 2  23 calls  $0.41   4m12s │"),
             "{out}"
         );
         assert!(
-            out.contains("1 call  ") && out.contains("5s  4 calls  third"),
+            out.contains("  1 call  ") && out.contains("  4 calls      5s │"),
             "{out}"
         );
+        let has = |k: &str| out.lines().find(|l| l.contains(k)).unwrap_or("");
         assert!(
-            out.contains("⟲ ") && out.contains("compacted (auto) · ctx 91% → 18%"),
+            has("⟲ compacted (auto)").contains("ctx 91% → 18% │"),
             "{out}"
         );
-        assert!(
-            out.contains("compacted (manual)") && !out.contains("(manual) · ctx"),
-            "{out}"
-        );
+        assert!(!has("⟲ compacted (manual)").contains("ctx"), "{out}");
         assert!(
             l("second") < l("compacted (manual)")
                 && l("compacted (manual)") < l("compacted (auto)"),
             "{out}"
         );
         st.turn_log.truncate(1);
-        assert!(!render_x(&st, &x, 80, 40).contains("├─ turns"));
+        assert!(
+            render_x(&st, &x, 80, 40).contains("fix the panel"),
+            "one is enough"
+        );
+        st.turn_log.clear();
+        st.compactions.clear();
+        assert!(!render_x(&st, &x, 80, 40).contains(" call"));
     }
 
     #[test]
@@ -2430,7 +2630,7 @@ pub(crate) mod tests {
                 &st,
                 &u,
                 &x,
-                &Config::default(),
+                &all_on(),
                 View::default(),
                 NOW,
                 "12:41",
@@ -2446,24 +2646,24 @@ pub(crate) mod tests {
         };
         let full = r(100);
         let mid = r(full.lines().count() as u16 - 5);
-        assert!(full.contains("├─ turns"));
+        assert!(full.contains("┐turns┌"));
         assert!(
-            mid.contains("├─ turns") && rows(&mid) == rows(&full) - 5,
+            mid.contains("┐turns┌") && rows(&mid) == rows(&full) - 5,
             "{mid}"
         );
         assert!(
-            mid.contains("├─ usage") && mid.contains("├─ session"),
+            mid.contains("┐usage┌") && mid.contains("┐session┌"),
             "{mid}"
         );
         let short = r(14);
-        assert!(!short.contains("├─ turns"), "{short}");
+        assert!(!short.contains("┐turns┌"), "{short}");
         let mut bare = st.clone();
         bare.turn_log.clear();
         let want = to_plain(&lines(
             &bare,
             &u,
             &x,
-            &Config::default(),
+            &all_on(),
             View::default(),
             NOW,
             "12:41",
@@ -2586,7 +2786,7 @@ pub(crate) mod tests {
                 &st,
                 u,
                 &x,
-                &Config::default(),
+                &all_on(),
                 View::default(),
                 NOW,
                 "12:41",
@@ -2626,15 +2826,22 @@ pub(crate) mod tests {
             out.contains("⟲ redoing work since compaction · 3× · editing a.rs"),
             "{out}"
         );
-        let c = Ctx {
-            color: true,
-            inner: 80,
-        };
-        let v = st.verdict();
-        let rows = header(&st, &Extras::default(), None, &c, v, &Config::default());
-        let span = rows
+        let (u, x, cfg) = Default::default();
+        let out = lines(
+            &st,
+            &u,
+            &x,
+            &cfg,
+            View::default(),
+            NOW,
+            "12:41",
+            80,
+            40,
+            true,
+        );
+        let span = out
             .iter()
-            .flatten()
+            .flat_map(|l| &l.spans)
             .find(|s| s.content.starts_with('⟲'))
             .unwrap();
         assert_eq!(span.style.fg, Some(Color::Yellow));
@@ -2652,15 +2859,15 @@ pub(crate) mod tests {
                 ..Default::default()
             });
         }
-        let out = render(&st, &u, View::default(), 60, 60);
-        assert!(out.contains("tests   ✗ 2/69 · ▁▄█▇ last 4 runs"), "{out}");
+        let out = render_all(&st, &u, &Extras::default(), 60, 60);
+        assert!(out.contains("tests    ✗ 2/69 · ▁▄█▇ last 4 runs"), "{out}");
         st.test_runs.push_back(TestRun {
             t: NOW,
             pass: 1,
             partial: true,
             ..Default::default()
         });
-        let out = render(&st, &u, View::default(), 60, 60);
+        let out = render_all(&st, &u, &Extras::default(), 60, 60);
         assert!(
             out.contains("▁▄█▇ last 4 runs"),
             "partial runs stay off the trend: {out}"
@@ -2676,7 +2883,7 @@ pub(crate) mod tests {
         st.recent.clear();
         st.last_main_result = None;
         assert_eq!(st.verdict(), crate::state::Verdict::Done);
-        let out = render(&st, &u, View::default(), 60, 60);
+        let out = render_all(&st, &u, &Extras::default(), 60, 60);
         assert!(out.contains("DONE · tests failing"), "{out}");
     }
 
@@ -2741,9 +2948,17 @@ pub(crate) mod tests {
         }
         let out = render(&st, &u, View::default(), 80, 60);
         assert!(out.contains("⚠ skip added · t0.py"), "{out}");
-        assert!(out.contains("⚠ edited while failing · t2.py"), "{out}");
-        assert!(!out.contains("t3.py"), "{out}");
-        assert!(out.contains("+1 more"), "{out}");
+        assert!(out.contains("⚠ deleted · t1.py"), "{out}");
+        assert!(
+            !out.contains("t2.py") && out.contains("+2 more (e)"),
+            "{out}"
+        );
+        let all = View {
+            expand_errors: true,
+            ..View::default()
+        };
+        let out = render(&st, &u, all, 80, 60);
+        assert!(out.contains("t3.py") && !out.contains("more (e)"), "{out}");
     }
 
     #[test]
@@ -2793,7 +3008,7 @@ pub(crate) mod tests {
         st.time.tools_ms = 22_000;
         u.duration_ms = Some(100_000);
         u.api_duration_ms = Some(61_000);
-        let out = render(&st, &u, View::default(), 70, 60);
+        let out = render_all(&st, &u, &Extras::default(), 70, 60);
         assert!(out.contains("claude 61% · tools 22%"), "{out}");
         assert!(!out.contains("other"), "{out}");
     }
@@ -2802,7 +3017,9 @@ pub(crate) mod tests {
     fn git_section() {
         let (st, _) = multi();
         let mut x = Extras::default();
-        assert!(!render_x(&st, &x, 80, 60).contains("─ git"));
+        let out = render_x(&st, &x, 80, 60);
+        let git = &out[out.find("┐git┌").unwrap()..];
+        assert!(git.contains("nothing yet"), "on, but not read yet: {out}");
         x.git = Some(crate::git::Git {
             branch: "main".into(),
             ahead: 2,
@@ -2822,7 +3039,8 @@ pub(crate) mod tests {
             ..Default::default()
         });
         let out = render_x(&st, &x, 80, 60);
-        assert!(out.contains("─ git"), "{out}");
+        let git = &out[out.find("┐git┌").unwrap()..];
+        assert!(!git.contains("nothing yet"), "{out}");
         assert!(out.contains("branch  main ↑2 · 3 changed"), "{out}");
         assert!(out.contains(" 2h  1ec1c52 Merge pull request #38"), "{out}");
         assert!(out.contains("#39 open   git section"), "{out}");
@@ -2836,9 +3054,9 @@ pub(crate) mod tests {
         st.time.idle_ms = 8_000;
         u.duration_ms = Some(100_000);
         u.api_duration_ms = Some(61_000);
-        let out = render(&st, &u, View::default(), 70, 60);
+        let out = render_all(&st, &u, &Extras::default(), 70, 60);
         assert!(
-            out.contains("time    1m40s · claude 61% · tools 22% · you 9% · idle 8%"),
+            out.contains("time     1m40s · claude 61% · tools 22% · you 9% · idle 8%"),
             "{out}"
         );
     }
@@ -2846,13 +3064,18 @@ pub(crate) mod tests {
     #[test]
     fn mistake_cost_footer() {
         let (mut st, u) = multi();
-        let out = render(&st, &u, View::default(), 70, 60);
+        let all = View {
+            expand_errors: true,
+            ..View::default()
+        };
+        let out = render(&st, &u, all, 70, 60);
         assert!(!out.contains("on failed calls"), "{out}");
         st.errors[0].retries = 1;
         st.errors[0].time_ms = 5_000;
         st.reread = 1;
         let failed: u32 = st.errors.iter().map(|e| e.retries + 1).sum();
-        let out = render(&st, &u, View::default(), 70, 60);
+        assert!(!render(&st, &u, View::default(), 70, 60).contains("on failed calls"));
+        let out = render(&st, &u, all, 70, 60);
         assert!(failed > 0);
         assert!(
             out.contains("5s on failed calls · 1 file read twice"),
@@ -2876,39 +3099,176 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn calls_section_lists_main_calls() {
+    fn calls_box_lists_main_calls() {
         use crate::state::CallRec;
         let (mut st, u) = multi();
-        let call = |t, act: &str, ok, dur| CallRec {
+        let call = |t, tool: &str, act: &str, ok, dur| CallRec {
             t,
-            tool: "Bash".into(),
+            tool: tool.into(),
             act: act.into(),
             ok,
             dur,
             ..Default::default()
         };
+        let plan = || {
+            call(
+                NOW - 60_000,
+                "TaskUpdate",
+                "updating plan",
+                Some(true),
+                Some(5),
+            )
+        };
         st.agents[0].recent = [
-            call(NOW - 30_000, "$ cargo build", Some(true), Some(4_000)),
-            call(NOW - 20_000, "$ cargo fmt", Some(false), Some(1_000)),
-            call(NOW - 8_000, "$ cargo test", None, None),
+            call(
+                NOW - 90_000,
+                "ToolSearch",
+                "ToolSearch",
+                Some(true),
+                Some(3),
+            ),
+            plan(),
+            plan(),
+            plan(),
+            call(
+                NOW - 50_000,
+                "mcp__gh__list_prs",
+                "gh: list_prs",
+                Some(true),
+                None,
+            ),
+            call(
+                NOW - 30_000,
+                "Bash",
+                "$ cd /r && cargo build",
+                Some(true),
+                Some(4_000),
+            ),
+            call(NOW - 20_000, "Bash", "$ cargo fmt", Some(false), Some(500)),
+            call(NOW - 8_000, "Bash", "$ cargo test", None, None),
         ]
         .into();
         let out = render_cfg(&st, &u, &Extras::default(), &Config::default());
-        let l = |s: &str| out.find(s).unwrap_or_else(|| panic!("{s}: {out}"));
-        assert!(out.contains("├─ calls"), "{out}");
-        let calls = &out[l("├─ calls")..l("├─ usage")];
-        assert!(!calls.contains('$'), "{out}");
-        assert!(
-            l(" 8s Bash  cargo test ") < l(" 20s Bash  cargo fmt "),
-            "{out}"
-        );
-        assert!(
-            out.contains("cargo fmt") && out.contains("✗ 1.0s │"),
-            "{out}"
-        );
-        assert!(l("cargo fmt") < l("cargo build"), "{out}");
+        let from = out.find("┐calls┌").unwrap_or_else(|| panic!("{out}"));
+        let row = |k: usize| out[from..].lines().nth(k).unwrap().to_string();
+        let want = [
+            ("Bash   cargo test ", " 8s │"),
+            ("Bash   cargo fmt ", " 0.5s  ✗ │"),
+            ("Bash   cargo build ", " 4.0s │"),
+            ("mcp    list_prs ", "  │"),
+            ("Plan ", " ×3 │"),
+            ("tool   ToolSearch ", "  │"),
+        ];
+        for (k, (start, end)) in want.iter().enumerate() {
+            let r = row(k + 1);
+            assert!(
+                r.starts_with(&format!("│ {start}")) && r.ends_with(end),
+                "{r}"
+            );
+        }
         let hid = render_cfg(&st, &u, &Extras::default(), &hiding(&["calls"]));
-        assert!(!hid.contains("├─ calls"), "{hid}");
+        assert!(!hid.contains("┐calls┌"), "{hid}");
+    }
+
+    #[test]
+    fn commands_read_without_setup_and_home() {
+        assert_eq!(act_words("$ cd /r && cargo test"), "cargo test");
+        assert_eq!(act_words("$ cd /r; ls"), "ls");
+        assert_eq!(act_words("$ cd /r"), "cd /r");
+        assert_eq!(act_words("$ D=/tmp/x; R=$PWD/a && ls $D"), "ls $D");
+        assert_eq!(act_words("$ cd /r && D=/x; ls"), "ls");
+        assert_eq!(act_words("$ CI=1 cargo test; ls"), "CI=1 cargo test; ls");
+        assert_eq!(act_words("$ X=$(a; b); ls"), "X=$(a; b); ls");
+        assert_eq!(act_words("$ X=\"a; b\"; ls"), "X=\"a; b\"; ls");
+        assert_eq!(act_words("$ X=1;"), "X=1;");
+        assert_eq!(act_words("$ cd /r && git l…"), "cd /r && git l…", "a stub");
+        assert_eq!(
+            act_words("$ cd /r && cargo test --workspace --no…"),
+            "cargo test --workspace --no…"
+        );
+        assert_eq!(act_words("reading a.rs"), "reading a.rs");
+        let home = std::env::var("HOME").unwrap();
+        assert_eq!(short_home(&format!("cat {home}/x {home}/y")), "cat ~/x ~/y");
+    }
+
+    #[test]
+    fn header_graph_only_when_wide() {
+        let (mut st, u) = multi();
+        let b = NOW / crate::state::LANE_MS;
+        st.agents[0].lane = [(b - 60, 9), (b - 1, 4), (b, 2)].into();
+        st.agents[1].lane = [(b, 2)].into();
+        let l = lanes(&st, NOW);
+        assert_eq!(
+            (l.len(), l[48], l[49], l[0]),
+            (50, 4, 4, 0),
+            "older ones fall off"
+        );
+        let wide = render(&st, &u, View::default(), 100, 40);
+        assert!(
+            wide.contains("⣿") && wide.contains("┘tool calls · 10 min└─╯"),
+            "{wide}"
+        );
+        for (w, h) in [(99, 40), (100, 19)] {
+            let out = render(&st, &u, View::default(), w, h);
+            assert!(!out.contains("tool calls"), "{w}x{h}: {out}");
+        }
+        st.agents.iter_mut().for_each(|a| a.lane.clear());
+        let quiet = render(&st, &u, View::default(), 100, 40);
+        assert!(!quiet.contains("tool calls"), "{quiet}");
+    }
+
+    #[test]
+    fn live_boxes_name_their_keys() {
+        let (st, u) = multi();
+        let keys = View {
+            keys: true,
+            ..View::default()
+        };
+        let out = render(&st, &u, keys, 60, 60);
+        for t in [
+            "┐¹agents┌",
+            "┐²usage┌",
+            "┐a all┌",
+            "┐c clear┌",
+            "┐errors┌",
+            "┐e 1 fixed┌",
+        ] {
+            assert!(out.contains(t), "{t}: {out}");
+        }
+        assert!(!render(&st, &u, View::default(), 60, 60).contains('¹'));
+        let cfg = Config::default();
+        let foot = |w: u16| {
+            let l = footer(&keys, &cfg, None, Some(("tab", "next session")), w, false);
+            assert!(l.width() <= w as usize);
+            to_plain(&[l])
+        };
+        assert_eq!(
+            foot(110).split_whitespace().collect::<Vec<_>>().join(" "),
+            "x hub r recap v calm s settings tab next session q quit 4 session 5 turns 6 git"
+        );
+        assert!(!foot(70).contains("turns") && foot(70).contains("q quit"));
+        let recap = View {
+            recap: true,
+            ..keys
+        };
+        let l = footer(&recap, &cfg, None, None, 80, false);
+        assert_eq!(to_plain(&[l]).trim(), "r close recap  s settings  q quit");
+        let l = footer(&keys, &cfg, Some("hub needs more room"), None, 12, false);
+        assert_eq!(to_plain(&[l]), "hub needs m…");
+    }
+
+    #[test]
+    fn errors_box_comes_and_goes() {
+        let (mut st, u) = multi();
+        assert!(render(&st, &u, View::default(), 60, 60).contains("┐errors┌"));
+        st.errors.iter_mut().for_each(|e| e.resolved_t = Some(NOW));
+        assert!(!render(&st, &u, View::default(), 60, 60).contains("┐errors┌"));
+        let all = View {
+            expand_errors: true,
+            ..View::default()
+        };
+        let out = render(&st, &u, all, 60, 60);
+        assert!(out.contains("✓ cargo build  passed on retry"), "{out}");
     }
 
     #[test]
@@ -2922,11 +3282,11 @@ pub(crate) mod tests {
             }],
             ..Extras::default()
         };
-        let out = render_cfg(&st, &u, &x, &Config::default());
+        let out = render_cfg(&st, &u, &x, &all_on());
         assert!(out.contains("⚠ reads/edit 2.0 · your usual 6.1"), "{out}");
-        let none = render_cfg(&st, &u, &Extras::default(), &Config::default());
+        let none = render_cfg(&st, &u, &Extras::default(), &all_on());
         assert!(!none.contains("your usual"), "{none}");
-        let hid = render_cfg(&st, &u, &x, &hiding(&["session"]));
+        let hid = render_cfg(&st, &u, &x, &Config::default());
         assert!(!hid.contains("your usual"), "{hid}");
     }
 
@@ -2945,33 +3305,63 @@ pub(crate) mod tests {
             ..Config::default()
         };
         let out = render_cfg(&st, &u, &Extras::default(), &cfg);
-        assert!(out.contains("├─ agents"), "{out}");
-        assert!(out.contains("├─ errors"), "{out}");
-        assert!(out.contains("4/7 tasks"), "{out}");
+        assert!(out.contains("┐agents┌"), "{out}");
+        assert!(out.contains("┐errors┌"), "{out}");
+        assert!(out.contains("4/7"), "{out}");
     }
 
     #[test]
-    fn hide_drops_panel_sections() {
+    fn boxes_switch_on_and_off() {
         let (st, u) = multi();
         let x = Extras::default();
-        let all = render_cfg(&st, &u, &x, &Config::default());
-        for t in ["├─ agents", "├─ errors", "├─ usage", "├─ session"] {
-            assert!(all.contains(t), "{t} in {all}");
+        let def = render_cfg(&st, &u, &x, &Config::default());
+        for t in ["┐agents┌", "┐errors┌", "┐usage┌"] {
+            assert!(def.contains(t), "{t} in {def}");
         }
-        let out = render_cfg(&st, &u, &x, &hiding(&["agents", "usage", "turns"]));
-        assert!(!out.contains("├─ agents"), "{out}");
-        assert!(!out.contains("├─ usage"), "{out}");
-        assert!(out.contains("├─ errors"), "{out}");
-        assert!(out.contains("├─ session"), "{out}");
+        assert!(
+            !def.contains("┐session┌") && def.contains("cost $2.69"),
+            "{def}"
+        );
+        let out = render_cfg(&st, &u, &x, &hiding(&["agents", "usage"]));
+        assert!(
+            !out.contains("┐agents┌") && !out.contains("┐usage┌"),
+            "{out}"
+        );
+        assert!(out.contains("┐errors┌"), "{out}");
+        let all = render_cfg(&st, &u, &x, &all_on());
+        assert!(all.contains("┐session┌"), "{all}");
+        assert!(
+            !all.contains("cost $2.69"),
+            "the totals aren't said twice: {all}"
+        );
+        // One column's worth of boxes takes the whole width.
+        let cfg = hiding(&["agents", "calls"]);
+        let wide = lines(
+            &st,
+            &u,
+            &x,
+            &cfg,
+            View::default(),
+            NOW,
+            "12:41",
+            120,
+            40,
+            false,
+        );
+        assert!(wide.iter().all(|l| l.width() == 120), "{}", to_plain(&wide));
+        assert!(!to_plain(&wide).contains("││"));
     }
 
     #[test]
     fn hide_tasks_drops_the_checklist_bar() {
         let (mut st, u) = multi();
         let x = Extras::default();
-        assert!(render_cfg(&st, &u, &x, &Config::default()).contains("4/7 tasks"));
+        assert!(render_cfg(&st, &u, &x, &Config::default()).contains("4/7"));
         let out = render_cfg(&st, &u, &x, &hiding(&["tasks"]));
-        assert!(!out.contains("tasks"), "{out}");
+        assert!(
+            !out.contains("4/7") && !out.contains("token refresh"),
+            "{out}"
+        );
         st.tasks.clear();
         let x = Extras {
             plan: Some(crate::state::PlanFile {
@@ -2981,7 +3371,7 @@ pub(crate) mod tests {
             }),
             ..Extras::default()
         };
-        assert!(render_cfg(&st, &u, &x, &Config::default()).contains("2/5 · plan.md"));
+        assert!(render_cfg(&st, &u, &x, &Config::default()).contains("2/5"));
         assert!(!render_cfg(&st, &u, &x, &hiding(&["tasks"])).contains("plan.md"));
     }
 
@@ -2989,6 +3379,7 @@ pub(crate) mod tests {
     fn features_on_by_default() {
         assert!(Config::default().hide.is_empty());
         assert!(Config::default().hide_panel.is_empty());
+        assert!(Config::default().show_panel.is_empty());
     }
 
     #[test]
@@ -2996,7 +3387,9 @@ pub(crate) mod tests {
         let (mut st, u) = multi();
         st.tasks.clear();
         let out = render(&st, &u, View::default(), 70, 60);
-        assert!(!out.contains("no plan yet"), "{out}");
+        let head: Vec<_> = out.lines().take(3).collect();
+        assert!(head[1].contains("auth refactor"), "{out}");
+        assert!(head[2].starts_with('╰') && !out.contains("0/0"), "{out}");
     }
 
     #[test]
@@ -3006,7 +3399,11 @@ pub(crate) mod tests {
         st.errors.iter_mut().for_each(|e| e.time_ms = 0);
         st.errors[0].time_ms = 400;
         st.reread = 1;
-        let out = render(&st, &u, View::default(), 70, 60);
+        let all = View {
+            expand_errors: true,
+            ..View::default()
+        };
+        let out = render(&st, &u, all, 70, 60);
         assert!(!out.contains("on failed calls"), "{out}");
         assert!(out.contains("1 file read twice"), "{out}");
     }
@@ -3015,6 +3412,7 @@ pub(crate) mod tests {
         use crate::tokens::{Ledger, TokenCache};
         let (st, mut u) = multi();
         u.cache = c;
+        u.cost_usd = None; // no savings to show
         let x = Extras {
             tokens: Some(TokenCache {
                 main: Ledger {
@@ -3027,29 +3425,9 @@ pub(crate) mod tests {
             }),
             ..Default::default()
         };
-        let out = to_plain(&lines(
-            &st,
-            &u,
-            &x,
-            &Config::default(),
-            View::default(),
-            NOW,
-            "12:41",
-            90,
-            60,
-            false,
-        ));
-        let r: String = out
-            .lines()
-            .find(|l| l.contains("tokens  "))
-            .unwrap()
-            .trim_end_matches('│')
-            .trim_end()
-            .to_string();
-        // What follows the hit rate, minus the savings: just the cache's own notes.
-        let tail = r.split_once("% hit").unwrap().1;
-        let notes = tail.find(" · ").map_or("", |i| &tail[i..]);
-        format!("% hit{notes}")
+        let out = render_all(&st, &u, &x, 90, 60);
+        let row = out.lines().find(|l| l.contains("cache    ")).unwrap();
+        row.trim_end_matches('│').trim_end().to_string()
     }
 
     #[test]
@@ -3086,133 +3464,73 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn long_kind_is_cut_and_columns_align() {
+    fn agent_rows_line_up_and_a_adds_models() {
         use crate::tokens::{Ledger, TokenCache};
         let (mut st, u) = multi();
         st.agents[1].kind = "general-purpose".into();
         let led = |m: &str| Ledger {
-            output: 1,
+            output: 1_000,
             last_model: Some(m.into()),
             ..Default::default()
         };
-        let mut agents = std::collections::BTreeMap::new();
-        agents.insert(st.agents[1].id.clone(), led("claude-haiku-5-5"));
         let x = Extras {
             tokens: Some(TokenCache {
                 main: led("claude-opus-5-5-20261001"),
-                agents,
+                agents: [(st.agents[1].id.clone(), led("claude-haiku-5-5"))].into(),
                 ..Default::default()
             }),
             ..Default::default()
         };
-        let out = to_plain(&lines(
-            &st,
-            &u,
-            &x,
-            &Config::default(),
-            View::default(),
-            NOW,
-            "12:41",
-            90,
-            60,
-            false,
-        ));
-        assert!(out.contains("general-pur… "), "{out}");
-        let col = |l: &str, m: &str| {
-            l.chars()
-                .take_while(|_| true)
-                .collect::<Vec<_>>()
-                .windows(m.chars().count())
-                .position(|w| w.iter().collect::<String>() == m)
+        let row = |out: &str, k: &str| out.lines().find(|l| l.contains(k)).unwrap().to_string();
+        let out = render_ex(&st, &u, &x, View::default());
+        let (main, sub) = (row(&out, " main "), row(&out, "general-pur… "));
+        let at = |l: &str, k: &str| l[..l.find(k).unwrap()].width();
+        assert_eq!(
+            at(&main, "cargo test"),
+            at(&sub, "grep refresh_token"),
+            "{out}"
+        );
+        assert!(
+            main.ends_with(" 8s │") && sub.ends_with(" 1m12s │"),
+            "{out}"
+        );
+        assert!(!out.contains("haiku"), "{out}");
+        assert!(
+            row(&out, "Plan").contains("quiet  reading big.log"),
+            "{out}"
+        );
+        let all = View {
+            expand_agents: true,
+            ..View::default()
         };
-        let main = out.lines().find(|l| l.contains(" main ")).unwrap();
-        let sub = out.lines().find(|l| l.contains("general-pur")).unwrap();
-        assert_eq!(col(main, "opus-5-5"), col(sub, "haiku-5-5"), "{out}");
-    }
-
-    #[test]
-    fn model_per_agent() {
-        use crate::tokens::{Ledger, TokenCache};
-        let (st, u) = multi();
-        let led = |m: &str| Ledger {
-            output: 1,
-            last_model: Some(m.into()),
-            ..Default::default()
-        };
-        let sub = st.agents[1].id.clone();
-        let mut agents = std::collections::BTreeMap::new();
-        agents.insert(sub, led("claude-haiku-5-5"));
-        let x = Extras {
-            tokens: Some(TokenCache {
-                main: led("claude-opus-5-5-20261001"),
-                agents,
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let out = to_plain(&lines(
-            &st,
-            &u,
-            &x,
-            &Config::default(),
-            View::default(),
-            NOW,
-            "12:41",
-            90,
-            60,
-            false,
-        ));
-        let row = |name: &str| {
-            out.lines()
-                .find(|l| l.contains(name))
-                .unwrap_or("")
-                .to_string()
-        };
-        assert!(row(" main ").contains(" opus-5-5 · $ cargo test"), "{out}");
-        assert!(row(&st.agents[1].kind).contains("haiku-5-5 · "), "{out}");
+        let out = render_ex(&st, &u, &x, all);
+        assert!(
+            row(&out, " main ").ends_with("opus-5-5  1.0k  8s │"),
+            "{out}"
+        );
+        assert!(
+            row(&out, "general-pur").ends_with("haiku-5-5  1.0k  1m12s │"),
+            "{out}"
+        );
     }
 
     #[test]
     fn compaction_forecast_in_usage() {
         let (st, u) = multi();
-        let x = Extras {
-            compacts_in: Some(4),
-            ..Default::default()
+        let at = |n| {
+            let x = Extras {
+                compacts_in: Some(n),
+                ..Default::default()
+            };
+            render_all(&st, &u, &x, 70, 60)
         };
-        let out = to_plain(&lines(
-            &st,
-            &u,
-            &x,
-            &Config::default(),
-            View::default(),
-            NOW,
-            "12:41",
-            70,
-            60,
-            false,
-        ));
+        assert!(at(4).contains("│ ▲ compacts in ~4 turns "), "{}", at(4));
         assert!(
-            out.contains("│     compacts in ~4 turns · at ~167k (84%)"),
-            "{out}"
+            at(4).contains("context  compacts at ~167k (84%)"),
+            "{}",
+            at(4)
         );
-        let later = Extras {
-            compacts_in: Some(11),
-            ..Default::default()
-        };
-        let out = to_plain(&lines(
-            &st,
-            &u,
-            &later,
-            &Config::default(),
-            View::default(),
-            NOW,
-            "12:41",
-            70,
-            60,
-            false,
-        ));
-        assert!(!out.contains("compacts in"), "{out}");
-        assert!(out.contains("│     compacts at ~167k (84%)"), "{out}");
+        assert!(!at(11).contains("compacts in"), "{}", at(11));
     }
 
     #[test]
@@ -3221,30 +3539,15 @@ pub(crate) mod tests {
         let mut u = crate::usage::from_value(&serde_json::json!({
             "context_window": {"total_input_tokens": 159_950,
                 "context_window_size": 1_000_000, "used_percentage": 40}}));
-        let show = |st: &State, u: &Usage| {
-            to_plain(&lines(
-                st,
-                u,
-                &Extras::default(),
-                &Config::default(),
-                View::default(),
-                NOW,
-                "12:41",
-                70,
-                60,
-                false,
-            ))
-        };
+        let show = |st: &State, u: &Usage| render_all(st, u, &Extras::default(), 70, 60);
         let out = show(&st, &u);
         assert!(out.contains("40%  159k/400k"), "{out}");
-        assert!(out.contains("│     compacts at ~367k (92%)"), "{out}");
+        assert!(out.contains("context  compacts at ~367k (92%)"), "{out}");
         u.compact_off = true;
-        assert!(show(&st, &u).contains("│     auto-compact off"));
+        assert!(show(&st, &u).contains("context  auto-compact off"));
         st.agents[0].compacting = Some(NOW - 5_000);
         let out = show(&st, &u);
-        assert!(out.contains("│     ⟲ compacting now"), "{out}");
-        assert!(!out.contains("⟲ compacted"), "not both at once: {out}");
-        assert!(!out.contains("auto-compact off"), "{out}");
+        assert!(out.contains("│ ⟲ compacting now"), "{out}");
     }
 
     #[test]
@@ -3272,7 +3575,7 @@ pub(crate) mod tests {
         assert!(out.contains("recent result"), "{out}");
         assert!(!out.contains("instant result"), "{out}");
         assert!(!out.contains("oldone result"), "{out}");
-        assert!(out.contains("└─ ✓ 2 done (a)"), "{out}");
+        assert!(out.contains("✓ 2 more done"), "{out}");
         let all = View {
             expand_agents: true,
             ..View::default()
@@ -3375,7 +3678,7 @@ pub(crate) mod tests {
         let (st, u, x) = long_list();
         let out = render_ex(&st, &u, &x, View::default());
         assert!(out.contains("runner"), "{out}");
-        assert!(out.contains("└─ ✓ 32 done (a)"), "{out}");
+        assert!(out.contains("✓ 32 more done"), "{out}");
     }
 
     #[test]
@@ -3386,21 +3689,18 @@ pub(crate) mod tests {
             ..View::default()
         };
         let out = render_ex(&st, &u, &x, v);
+        let row = |k: &str| out.lines().find(|l| l.contains(k)).unwrap_or("");
         assert!(
-            out.contains("✓ 30× general-purpose · sonnet-5-5 · 30k tok"),
+            row("✓ general-purpose  ×30").contains("sonnet-5-5  30k"),
             "{out}"
         );
         assert!(
-            out.contains("✓ 2× general-purpose · opus-5-5 · 2.0k tok"),
+            row("✓ general-purpose  ×2").contains("opus-5-5  2.0k"),
             "{out}"
         );
-        assert!(out.contains("✓ 3× helpers"), "{out}");
+        assert!(out.contains("✓ helpers  ×3"), "{out}");
         assert!(out.contains("runner"), "{out}");
-        let rows = out
-            .lines()
-            .filter(|l| l.contains("─✓") || l.contains("─⠋"))
-            .count();
-        assert_eq!(rows, 4, "{out}");
+        assert_eq!(out.matches('✓').count(), 3, "{out}");
     }
 
     #[test]
@@ -3468,10 +3768,10 @@ pub(crate) mod tests {
         for l in out.lines() {
             assert!(l.width() <= 40, "{l}");
         }
-        assert!(out.contains("├─ recap (r to close) "), "{out}");
+        assert!(out.contains("╭─┐recap┌─┐since start┌"), "{out}");
         assert!(out.contains("│ ✓ scaffold"), "{out}");
-        assert!(out.contains("├─ errors "), "{out}");
-        assert!(!out.contains("├─ agents"), "{out}");
+        assert!(out.contains("├─┐errors┌"), "{out}");
+        assert!(!out.contains("┐agents┌"), "{out}");
         insta::assert_snapshot!("recap_view", out);
         // Recap toggled on before it's built: the normal sections stay.
         let out = to_plain(&lines(
@@ -3486,7 +3786,7 @@ pub(crate) mod tests {
             30,
             false,
         ));
-        assert!(out.contains("├─ agents"), "{out}");
+        assert!(out.contains("┐agents┌"), "{out}");
     }
 
     fn sample_recap() -> crate::recap::Recap {
@@ -3557,7 +3857,7 @@ pub(crate) mod tests {
         let narrow = to_plain(&recap_lines(&r, 30, false, false));
         assert!(narrow.lines().all(|l| l.width() <= 30), "{narrow}");
         let asc = to_plain(&recap_lines(&r, 60, false, true));
-        assert!(asc.starts_with("+- ARI recap"), "{asc}");
+        assert!(asc.starts_with("+-|ARI recap|"), "{asc}");
     }
 
     #[test]
@@ -3596,7 +3896,7 @@ pub(crate) mod tests {
             assert_eq!(a.width(), b.width());
         }
         let text = to_plain(&asc);
-        assert!(text.starts_with("+- ARI -"), "{text}");
+        assert!(text.starts_with("+-|ARI|-"), "{text}");
         insta::assert_snapshot!("ascii", text);
     }
 
@@ -3628,7 +3928,7 @@ pub(crate) mod tests {
         let text = to_plain(&wide);
         assert!(
             text.lines()
-                .any(|l| l.contains("─ agents ") && l.contains("─ usage ")),
+                .any(|l| l.contains("┐agents┌") && l.contains("┐usage┌")),
             "{text}"
         );
         let asc = at(140, true);
@@ -3636,14 +3936,13 @@ pub(crate) mod tests {
         for l in &asc {
             assert_eq!(l.width(), 140);
         }
-        let narrow = to_plain(&at(119, false));
+        let narrow = to_plain(&at(99, false));
         assert!(
             !narrow
                 .lines()
-                .any(|l| l.contains("─ agents ") && l.contains("─ usage ")),
+                .any(|l| l.contains("┐agents┌") && l.contains("┐usage┌")),
             "{narrow}"
         );
-        assert!(narrow.contains("├─ agents ─"), "{narrow}");
         insta::assert_snapshot!("wide_140", text);
     }
 
@@ -3661,9 +3960,8 @@ pub(crate) mod tests {
         u.session_name = Some("next milestone".into());
         let out = render(&st, &u, View::default(), 50, 40);
         let first: Vec<&str> = out.lines().take(2).collect();
-        assert!(first[0].starts_with("╭─ ARI ─"), "{out}");
-        assert!(first[0].contains("─ /x/tankobon · "), "{out}");
-        assert!(first[1].contains("● ON TRACK · next milestone"), "{out}");
+        assert!(first[0].starts_with("╭─┐ARI┌─┐/x/tankobon┌─"), "{out}");
+        assert!(first[1].contains("● ON TRACK  next milestone"), "{out}");
         render(&st, &u, View::default(), 20, 10);
     }
 

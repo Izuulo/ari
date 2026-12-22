@@ -209,6 +209,21 @@ impl App {
         self.save();
     }
 
+    /// Switch the panel box whose number was pressed, then save it.
+    fn apply_toggle(&mut self, view: &mut View) {
+        let Some(id) = view.toggle.take().and_then(|k| config::BOX_KEYS.get(k)) else {
+            return;
+        };
+        self.reload_config();
+        if self.cfg_error.is_some() {
+            // Never overwrite a broken file: this window alone changes.
+            self.cfg.set_panel(id, !self.cfg.panel_on(id));
+            return;
+        }
+        self.file.set_panel(id, !self.file.panel_on(id));
+        self.save();
+    }
+
     fn save(&mut self) {
         if let Some(p) = &self.cfg_path {
             match config::save_to(p, &self.file) {
@@ -630,26 +645,12 @@ impl App {
         let simple = !self.view.recap && self.cfg.view.watch != config::Look::Full;
         let hint = (self.interactive && (!simple || note.is_some())).then(|| {
             let back = if self.mode == Mode::All {
-                "esc list"
+                ("esc", "list")
             } else {
-                "tab next session"
+                ("tab", "next session")
             };
-            let text = note.unwrap_or_else(|| {
-                format!(
-                    "e errors · a agents · c clear done · r recap · x hub · v calm · s settings · {back} · q quit"
-                )
-            });
-            let text = crate::event::truncate(&text, width as usize);
-            let text = if self.cfg.ascii {
-                crate::ascii::map(&text)
-            } else {
-                text
-            };
-            let dim = Style::new().add_modifier(Modifier::DIM);
-            Line::from(Span::styled(
-                text,
-                if self.color { dim } else { Style::default() },
-            ))
+            let note = note.as_deref();
+            panel::footer(&self.view, &self.cfg, note, Some(back), width, self.color)
         });
         let mut lines = panel::lines(
             st,
@@ -1044,6 +1045,7 @@ pub fn run(args: &[String]) -> ! {
     }
 
     app.interactive = true;
+    app.view.keys = true;
     let first = app.view;
     let result = run_tui(first, |view, keys, w, h| {
         if keys.tab {
@@ -1053,6 +1055,7 @@ pub fn run(args: &[String]) -> ! {
         app.apply_edit(view);
         view.settings = view.settings.map(|s| s.min(app.items().len() - 1));
         app.apply_look(view);
+        app.apply_toggle(view);
         if view.settings.is_none() {
             app.settings_note = None;
         }
@@ -1194,6 +1197,9 @@ fn key(view: &mut View, code: KeyCode, list_len: Option<usize>, agents: Option<u
         (KeyCode::Char('c'), _) => view.cleared = hook::now_ms(),
         (KeyCode::Char('r'), _) => view.recap ^= true,
         (KeyCode::Char('v'), None) if !view.recap => view.next_look = true,
+        (KeyCode::Char(d @ '1'..='6'), None) if !view.recap && view.look == config::Look::Full => {
+            view.toggle = Some(d as usize - '1' as usize)
+        }
         _ => {}
     }
     false
@@ -1497,6 +1503,39 @@ mod key_tests {
     }
 
     #[test]
+    fn digits_switch_boxes_only_on_the_full_panel() {
+        let press = |mut v: View, list: Option<usize>, agents: Option<usize>| {
+            assert!(!key(&mut v, KeyCode::Char('4'), list, agents));
+            v.toggle
+        };
+        assert_eq!(press(View::default(), None, None), Some(3));
+        let calm = View {
+            look: config::Look::Calm,
+            ..View::default()
+        };
+        let recap = View {
+            recap: true,
+            ..View::default()
+        };
+        let settings = View {
+            settings: Some(0),
+            ..View::default()
+        };
+        for v in [calm, recap, settings] {
+            assert_eq!(press(v, None, None), None);
+        }
+        assert_eq!(
+            press(View::default(), Some(3), None),
+            None,
+            "the --all list"
+        );
+        assert_eq!(press(hub_view(Screen::Hub, 0), None, Some(3)), None);
+        let mut v = View::default();
+        key(&mut v, KeyCode::Char('7'), None, None);
+        assert_eq!(v.toggle, None);
+    }
+
+    #[test]
     fn v_does_nothing_during_recap() {
         let mut v = View {
             recap: true,
@@ -1615,6 +1654,25 @@ mod key_tests {
         let saved = config::load_from(&p).unwrap().view;
         assert_eq!((saved.watch, saved.hub), (Look::Calm, Look::Calm));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_digit_saves_its_box() {
+        let (mut app, _root, path) = app_with_cfg("box", Some("bell = true\n"));
+        let mut press = |k: usize| {
+            let mut view = View {
+                toggle: Some(k),
+                ..View::default()
+            };
+            app.apply_toggle(&mut view);
+            assert_eq!(view.toggle, None);
+            config::load_from(&path).unwrap()
+        };
+        let c = press(5);
+        assert!(c.bell && c.panel_on("git"), "{c:?}");
+        assert!(!press(5).panel_on("git"));
+        assert!(!press(0).panel_on("agents"));
+        assert!(press(0).hide_panel.is_empty());
     }
 
     #[test]
@@ -1999,7 +2057,10 @@ mod key_tests {
         let text = panel::to_plain(&app.lines(130, 40));
         assert!(text.contains("ARI settings"), "{text}");
         assert!(text.contains("▸ theme"), "{text}");
-        assert!(text.contains("│╭─ ARI"), "preview beside the list:\n{text}");
+        assert!(
+            text.contains("│╭─┐ARI┌"),
+            "preview beside the list:\n{text}"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

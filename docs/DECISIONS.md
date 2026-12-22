@@ -64,3 +64,9 @@ Where the PRD and the Claude Code docs disagree, the docs win. Checked against C
   - *Items off by default* use `show`, a second flat list, rather than new meanings for `hide`; `hide` wins. The mode reads `auto mode`, not `auto`, and thinking reads `thinking on`, because the row already says `thinking` for the current step. `branch` reads `.git/HEAD` itself: running git would cost more than the whole row.
   - *Workflow agents* log under `subagents/workflows/<run>/`. ARI reads that folder directly instead of waiting for a hook to name each agent. On two real sessions the totals went from 57M to 72M and from 60M to 106M tokens.
   - *Codex* percentages leave out `BASELINE_TOKENS` (12k) on both sides, as Codex's own do, in `Window::pct`, so every screen agrees. Subagent tokens are still not counted there.
+- **D36, the panel as boxes (2026-12-22):** the full view shows what you'd act on now; the rest is one key away.
+  - *Off by default:* session, turns and git. `config::SECTIONS` holds each box's default, and `show_panel` is a second flat list beside `hide_panel`, as `show` is beside `hide` in the statusline; `hide_panel` wins. An old config keeps what it hid, and gains nothing it has to clean up.
+  - *Errors has no number key.* The box appears only while an error is open, so a stray key can't silence the one box that matters. `hide_panel = ["errors"]` still hides it.
+  - *Outlines are grey* so the data stands out; the header's takes the verdict's colour only for NEEDS YOU, BLOCKED and STUCK.
+  - *The graph* reads the hub's activity lanes (12 s buckets, 10 min), so it needs no new state. It is left out below 100×20 and with `--ascii`, which has no braille.
+  - *Compact, not stretched:* boxes are as tall as their content, so an idle session stays small.

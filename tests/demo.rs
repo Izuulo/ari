@@ -20,7 +20,7 @@ fn demo_once_ignores_a_saved_simple_view() {
     let _ = std::fs::remove_dir_all(&d);
     assert!(out.status.success());
     assert!(
-        text.contains("╭─ ARI") && !text.contains("( main )"),
+        text.contains("╭─┐ARI┌") && !text.contains("( main )"),
         "{text}"
     );
 }

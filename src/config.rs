@@ -92,10 +92,21 @@ pub const SEGMENTS: [Segment; 30] = [
     detail("resets", "↺ · time to limit reset", &["5h", "7d", "spend"]),
     detail("week_warning", "▲ · when 7d runs out", &["7d"]),
 ];
-/// Panel sections `hide_panel` understands (`tasks` is the checklist bar in the header).
-pub const SECTIONS: [&str; 8] = [
-    "tasks", "agents", "errors", "usage", "session", "calls", "turns", "git",
+/// The panel's parts and whether each shows by default: `hide_panel` switches one off,
+/// `show_panel` one on. `tasks` is the progress bar in the header; the rest are boxes.
+pub const SECTIONS: [(&str, bool); 8] = [
+    ("tasks", true),
+    ("agents", true),
+    ("usage", true),
+    ("calls", true),
+    ("errors", true),
+    ("session", false),
+    ("turns", false),
+    ("git", false),
 ];
+/// The boxes with a number key in `ari watch`, in key order. Errors has none: it comes and goes
+/// by itself, and a stray key press must not silence it.
+pub const BOX_KEYS: [&str; 6] = ["agents", "usage", "calls", "session", "turns", "git"];
 /// The colours the settings screen steps through for a role, after `theme`.
 pub const COLOR_CYCLE: [&str; 15] = [
     "red",
@@ -189,8 +200,10 @@ pub struct Config {
     pub hide: Vec<String>,
     /// Statusline segments to add that are off by default.
     pub show: Vec<String>,
-    /// Panel sections to leave out.
+    /// Panel boxes to leave out.
     pub hide_panel: Vec<String>,
+    /// Panel boxes to add that are off by default.
+    pub show_panel: Vec<String>,
     pub face: bool,
     pub bell: bool,
     /// Hide finished subagents as soon as they finish (`ari watch`).
@@ -335,6 +348,7 @@ impl Default for Config {
             hide: Vec::new(),
             show: Vec::new(),
             hide_panel: Vec::new(),
+            show_panel: Vec::new(),
             face: false,
             bell: false,
             auto_clear: false,
@@ -389,6 +403,26 @@ impl Config {
     pub fn shows(&self, id: &str) -> bool {
         let on = SEGMENTS.iter().any(|s| s.id == id && s.on) || self.show.iter().any(|h| h == id);
         on && !self.hide.iter().any(|h| h == id)
+    }
+
+    /// Is this panel box switched on?
+    pub fn panel_on(&self, id: &str) -> bool {
+        let on = SECTIONS.contains(&(id, true)) || self.show_panel.iter().any(|h| h == id);
+        on && !self.hide_panel.iter().any(|h| h == id)
+    }
+
+    /// Switch a panel box, leaving in the lists only what differs from the default.
+    pub fn set_panel(&mut self, id: &str, on: bool) {
+        self.hide_panel.retain(|h| h != id);
+        self.show_panel.retain(|h| h != id);
+        if self.panel_on(id) != on {
+            let list = if on {
+                &mut self.show_panel
+            } else {
+                &mut self.hide_panel
+            };
+            list.push(id.into());
+        }
     }
 }
 
@@ -459,9 +493,14 @@ pub fn problems(cfg: &Config) -> Vec<String> {
             }
         }
     }
-    for id in &cfg.hide_panel {
-        if !SECTIONS.contains(&id.as_str()) {
-            out.push(format!("hide_panel: unknown section \"{id}\""));
+    for (key, ids) in [
+        ("hide_panel", &cfg.hide_panel),
+        ("show_panel", &cfg.show_panel),
+    ] {
+        for id in ids {
+            if !SECTIONS.iter().any(|s| s.0 == id) {
+                out.push(format!("{key}: unknown section \"{id}\""));
+            }
         }
     }
     for id in &cfg.notify.on {
@@ -605,6 +644,30 @@ mod tests {
         let c = parse("bell = true\n[view]\nwatch = \"zen\"\n");
         assert_eq!(c.view.watch, Look::Full);
         assert!(c.bell);
+    }
+
+    #[test]
+    fn panel_boxes_switch_on_and_off() {
+        let mut c = parse("");
+        assert!(c.panel_on("calls") && !c.panel_on("git") && !c.panel_on("nope"));
+        c.set_panel("git", true);
+        c.set_panel("calls", false);
+        assert_eq!(
+            (c.show_panel.clone(), c.hide_panel.clone()),
+            (vec!["git".into()], vec!["calls".into()])
+        );
+        assert!(c.panel_on("git") && !c.panel_on("calls"));
+        c.set_panel("git", false);
+        c.set_panel("calls", true);
+        assert_eq!(c, Config::default(), "back to the defaults leaves no trace");
+        // A file from before these were off by default.
+        let mut old = parse("hide_panel = [\"turns\"]\n");
+        assert!(!old.panel_on("turns"));
+        old.set_panel("turns", true);
+        assert!(old.panel_on("turns") && old.hide_panel.is_empty());
+        for id in BOX_KEYS {
+            assert!(SECTIONS.iter().any(|s| s.0 == id), "{id}");
+        }
     }
 
     #[test]
