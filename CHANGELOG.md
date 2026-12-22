@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A switch for everything in the statusline.** The verdict, `⟲ redo` and `⚠ test changes` can be hidden like the rest, and so can the details inside an item: `stuck_tokens`, `compact_forecast`, `resets` and `week_warning`. All on by default; `hide` works as before. With everything off ARI prints no row, only your chained statusline.
+- **Every setting is on the settings screen.** `⏎` on a chained command, the ntfy URL or a model's price opens it for typing; chained commands can be added and removed there, and the chain timeout has a row. A value ARI can't use is refused with the reason and nothing is written.
 - **Context knows about auto-compact.** Every context number (statusline, panel, hub, zoom, `--all`) is measured against the window the session compacts at, usually 400k on a 1M model, so the screens agree and none reads over 100%. The panel and zoom say where it compacts (`compacts at ~367k (92%)`), the statusline shows `ctx ⟲ compacting` while it runs, and a session with auto-compact off says so.
 - `compact_at = "auto"` replaces `compact_pct`. A `compact_pct` you changed carries over; the old default, 90, becomes `auto`.
 - Fixed: a subagent's compaction was counted as main's, which marked main compacted, could warn `⟲ redo` and skewed the forecast. Existing sessions rebuild once.

@@ -74,6 +74,20 @@ fn chains_untouched_and_isolated() {
 }
 
 #[test]
+fn everything_off_leaves_only_the_chain() {
+    let d = tmp("off");
+    let ids: Vec<String> = ari_cli::config::SEGMENTS
+        .iter()
+        .map(|s| format!("{:?}", s.id))
+        .collect();
+    let off = format!("hide = [{}]\n", ids.join(", "));
+    let (out, _) = statusline(&d, &off, PAYLOAD.as_bytes());
+    assert_eq!(out, "");
+    let (out, _) = statusline(&d, &(off + &chain_config(&d, "top")), PAYLOAD.as_bytes());
+    assert_eq!(out, "\x1b[38;5;108m[PONYTAIL]\x1b[0m\nline1\nline2");
+}
+
+#[test]
 fn bottom_position() {
     let d = tmp("bottom");
     let (out, _) = statusline(&d, &chain_config(&d, "bottom"), PAYLOAD.as_bytes());

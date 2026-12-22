@@ -21,6 +21,8 @@ pub fn run() -> ! {
     let row = std::panic::catch_unwind(|| own_row(&input, &cfg)).unwrap_or_else(|_| "ARI".into());
     let mut lines = chained.join().unwrap_or_default();
     match cfg.position {
+        // Everything switched off: no blank row either.
+        _ if row.is_empty() => {}
         Position::Top => lines.insert(0, row.into_bytes()),
         Position::Bottom => lines.push(row.into_bytes()),
     }

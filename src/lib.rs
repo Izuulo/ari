@@ -8,6 +8,7 @@ pub mod config;
 pub mod conflicts;
 pub mod demo;
 pub mod doctor;
+pub mod editor;
 pub mod event;
 pub mod find;
 pub mod git;

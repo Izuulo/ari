@@ -22,7 +22,10 @@ expression: to_plain(&out)
  STATUSLINE                                     │
    row                       top                │
    width                     auto               │
- ▸ conflicts · file clashes  on                 │
+ ▸ verdict · how it's going  on                 │
+   redo · repeated work      on                 │
+   test changes · ⚠ flags    on                 │
+   conflicts · file clashes  on                 │
    now · current step        on                 │
    tasks · task progress     on                 │
    agents · running count    on                 │
@@ -33,15 +36,12 @@ expression: to_plain(&out)
    7d · weekly limit         on                 │
    cost · session cost       on                 │
    tokens · token count      on                 │
+ STATUSLINE DETAILS                             │
+   tokens spent while stuck  on                 │
+   ~4t · turns to compact    on                 │
+   ↺ · time to limit reset   on                 │
+   ▲ · when 7d runs out      on                 │
  PANEL                                          │
    task checklist            on                 │
    agents · subagents        on                 │
-   errors · failed calls     on                 │
-   usage · context, limits   on                 │
-   session · cost, time      on                 │
-   calls · recent tool calls on                 │
-   turns · recent turns      on                 │
-   git · commits, PRs        on                 │
-   auto-clear done agents    off                │
-   hide stale agents         off                │
- ↑↓ move · ←→ change · d default · esc back · chain, prices, ntfy: edit the file
+ ↑↓ move · ←→ change · ⏎ change or type · d default · esc back

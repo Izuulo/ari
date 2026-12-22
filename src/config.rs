@@ -26,19 +26,54 @@ pub const ROLES: [&str; 8] = [
     "muted",
     "bar",
 ];
-/// Statusline segments `hide` understands.
-pub const SEGMENTS: [&str; 11] = [
-    "conflicts",
-    "now",
-    "tasks",
-    "agents",
-    "errors",
-    "tests",
-    "ctx",
-    "5h",
-    "7d",
-    "cost",
-    "tokens",
+/// One switch for the statusline row.
+pub struct Segment {
+    pub id: &'static str,
+    pub label: &'static str,
+    /// A detail inside these items, gone when they are; empty for an item of its own.
+    pub of: &'static [&'static str],
+}
+
+const fn item(id: &'static str, label: &'static str) -> Segment {
+    Segment { id, label, of: &[] }
+}
+
+/// Everything the statusline row can show, in row order: what `hide` understands.
+pub const SEGMENTS: [Segment; 18] = [
+    item("verdict", "verdict · how it's going"),
+    item("redo", "redo · repeated work"),
+    item("test_changes", "test changes · ⚠ flags"),
+    item("conflicts", "conflicts · file clashes"),
+    item("now", "now · current step"),
+    item("tasks", "tasks · task progress"),
+    item("agents", "agents · running count"),
+    item("errors", "errors · open errors"),
+    item("tests", "tests · test results"),
+    item("ctx", "ctx · context meter"),
+    item("5h", "5h · 5-hour limit"),
+    item("7d", "7d · weekly limit"),
+    item("cost", "cost · session cost"),
+    item("tokens", "tokens · token count"),
+    Segment {
+        id: "stuck_tokens",
+        label: "tokens spent while stuck",
+        of: &["verdict"],
+    },
+    Segment {
+        id: "compact_forecast",
+        label: "~4t · turns to compact",
+        of: &["ctx"],
+    },
+    Segment {
+        id: "resets",
+        label: "↺ · time to limit reset",
+        of: &["5h", "7d"],
+    },
+    Segment {
+        id: "week_warning",
+        label: "▲ · when 7d runs out",
+        of: &["7d"],
+    },
 ];
 /// Panel sections `hide_panel` understands (`tasks` is the checklist bar in the header).
 pub const SECTIONS: [&str; 8] = [
@@ -324,6 +359,13 @@ impl Default for Notify {
     }
 }
 
+impl Config {
+    /// Is this statusline switch on?
+    pub fn shows(&self, id: &str) -> bool {
+        !self.hide.iter().any(|h| h == id)
+    }
+}
+
 pub fn path() -> Option<PathBuf> {
     crate::paths::config_root().map(|d| d.join("config.toml"))
 }
@@ -385,7 +427,7 @@ pub fn problems(cfg: &Config) -> Vec<String> {
         }
     }
     for id in &cfg.hide {
-        if !SEGMENTS.contains(&id.as_str()) {
+        if !SEGMENTS.iter().any(|s| s.id == id) {
             out.push(format!("hide: unknown segment \"{id}\""));
         }
     }
@@ -411,6 +453,16 @@ pub fn problems(cfg: &Config) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn readme_lists_every_statusline_switch() {
+        let readme = include_str!("../README.md");
+        let table = readme.split("| `hide` id |").nth(1).unwrap();
+        let table = table.split("| Theme |").next().unwrap();
+        for s in &SEGMENTS {
+            assert!(table.contains(&format!("`{}`", s.id)), "{}", s.id);
+        }
+    }
 
     #[test]
     fn defaults() {

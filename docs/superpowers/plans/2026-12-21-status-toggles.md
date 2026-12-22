@@ -35,8 +35,8 @@
 
 **Produces:** `config::Segment { id, label, of }`, `config::SEGMENTS`, `Config::shows(&self, id: &str) -> bool`.
 
-- [ ] Failing tests: hiding each id removes exactly its text and nothing else; everything hidden renders `""` and prints only the chained lines; the `--all` list keeps its verdict; every table id has a settings row.
-- [ ] Implement; commit `feat(statusline): a switch for everything in the row`.
+- [x] Failing tests: hiding each id removes exactly its text and nothing else; everything hidden renders `""` and prints only the chained lines; the `--all` list keeps its verdict; every table id has a settings row.
+- [x] Implement; commit `feat(statusline): a switch for everything in the row`.
 
 ### Task 2: the editor
 
@@ -44,8 +44,8 @@
 
 **Produces:** `Editor::new(key, label, text)`, `Editor::press(KeyEvent) -> Press { More, Save, Cancel }`, `Editor::paste(&str)`, `Editor::text()`, `Editor::line(width) -> [String; 3]` (before the cursor, under it, after).
 
-- [ ] Failing tests: typing, Backspace, Delete, arrows, Home/End, Ctrl-U, paste with a newline, a long value scrolled to the cursor within the width, wide characters.
-- [ ] Implement; commit `feat(settings): one-line editor`.
+- [x] Failing tests: typing, Backspace, Delete, arrows, Home/End, Ctrl-U, paste with a newline, a long value scrolled to the cursor within the width, wide characters.
+- [x] Implement; commit `feat(settings): one-line editor`.
 
 ### Task 3: text rows in the settings screen
 
@@ -53,9 +53,9 @@
 
 **Produces:** `settings::items(cfg, models) -> Vec<Item>` with owned keys; `settings::is_text(key)`; `settings::text(cfg, key)`; `settings::set_text(cfg, key, text) -> Result<(), String>`.
 
-- [ ] Failing tests: ntfy accepts a URL and empty, refuses `ftp://x`; a chained command is edited, added, and removed by emptying it; a price parses `5 0.5`, refuses `five`, and empties to nothing; the timeout steps by 100 from 100 to 5000; in `watch`, `⏎` types and saves, `esc` leaves the file alone, a refused value keeps the editor open, `q` types a `q`.
-- [ ] Implement; review the settings snapshot; commit `feat(settings): edit ntfy, the chain and prices on the screen`.
+- [x] Failing tests: ntfy accepts a URL and empty, refuses `ftp://x`; a chained command is edited, added, and removed by emptying it; a price parses `5 0.5`, refuses `five`, and empties to nothing; the timeout steps by 100 from 100 to 5000; in `watch`, `⏎` types and saves, `esc` leaves the file alone, a refused value keeps the editor open, `q` types a `q`.
+- [x] Implement; review the settings snapshot; commit `feat(settings): edit ntfy, the chain and prices on the screen`.
 
 ### Task 4: docs and checks
 
-- [ ] README config section, CHANGELOG, DECISIONS D34; fmt, clippy, all tests, bench; a real terminal run.
+- [x] README config section, CHANGELOG, DECISIONS D34; fmt, clippy, all tests, bench; a real terminal run.

@@ -1,6 +1,7 @@
 //! The settings screen in `ari watch` (`s`): every row, its value, how it steps, and the screen.
 
-use crate::config::{self, COLOR_CYCLE, CompactAt, Config, Look, Position, THEMES};
+use crate::config::{self, COLOR_CYCLE, CompactAt, Config, Look, Position, SEGMENTS, THEMES};
+use crate::editor::Editor;
 use crate::event::truncate;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -10,14 +11,18 @@ use unicode_width::UnicodeWidthStr;
 pub const LIST_W: u16 = 48;
 /// The narrowest window that gets the preview.
 pub const PREVIEW_MIN_W: u16 = 110;
-const KEYS: &str =
-    "↑↓ move · ←→ change · d default · esc back · chain, prices, ntfy: edit the file";
+const KEYS: &str = "↑↓ move · ←→ change · ⏎ change or type · d default · esc back";
+const TYPING: &str = "⏎ save · esc cancel · ctrl-u clear";
 const LABEL_W: usize = 25;
 
 pub struct Screen<'a> {
     pub cfg: &'a Config,
-    /// Index into `items()`.
+    /// Index into `items(cfg, models)`.
     pub sel: usize,
+    /// Models the watched session used: each gets a price row.
+    pub models: &'a [String],
+    /// The text row being typed into.
+    pub editor: Option<&'a Editor>,
     /// The config file, as shown in the title.
     pub path: &'a str,
     /// Why config.toml couldn't be read; edits are refused while set.
@@ -29,18 +34,21 @@ pub struct Screen<'a> {
     pub color: bool,
 }
 
+#[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub group: &'static str,
-    /// A `Config` field, `color.<role>`, `hide.<segment>` or `hide_panel.<section>`.
-    pub key: &'static str,
-    pub label: &'static str,
+    /// A `Config` field, `color.<role>`, `hide.<segment>`, `hide_panel.<section>`,
+    /// `notify_on.<verdict>`, `chain.<index>`, `chain.add` or `price.<model>`.
+    pub key: String,
+    pub label: String,
 }
 
 fn look_step(l: Look, d: i64) -> Look {
     if d > 0 { l.next() } else { l.next().next() }
 }
 
-const ITEMS: [(&str, &str, &str); 49] = [
+/// The rows above the statusline switches.
+const FIRST: [(&str, &str, &str); 16] = [
     ("LOOK", "theme", "theme"),
     ("LOOK", "face", "face"),
     ("LOOK", "ascii", "ascii glyphs"),
@@ -57,17 +65,9 @@ const ITEMS: [(&str, &str, &str); 49] = [
     ("COLOURS", "color.bar", "bar"),
     ("STATUSLINE", "position", "row"),
     ("STATUSLINE", "max_width", "width"),
-    ("STATUSLINE", "hide.conflicts", "conflicts · file clashes"),
-    ("STATUSLINE", "hide.now", "now · current step"),
-    ("STATUSLINE", "hide.tasks", "tasks · task progress"),
-    ("STATUSLINE", "hide.agents", "agents · running count"),
-    ("STATUSLINE", "hide.errors", "errors · open errors"),
-    ("STATUSLINE", "hide.tests", "tests · test results"),
-    ("STATUSLINE", "hide.ctx", "ctx · context meter"),
-    ("STATUSLINE", "hide.5h", "5h · 5-hour limit"),
-    ("STATUSLINE", "hide.7d", "7d · weekly limit"),
-    ("STATUSLINE", "hide.cost", "cost · session cost"),
-    ("STATUSLINE", "hide.tokens", "tokens · token count"),
+];
+/// The rows below them.
+const NEXT: [(&str, &str, &str); 22] = [
     ("PANEL", "hide_panel.tasks", "task checklist"),
     ("PANEL", "hide_panel.agents", "agents · subagents"),
     ("PANEL", "hide_panel.errors", "errors · failed calls"),
@@ -85,18 +85,125 @@ const ITEMS: [(&str, &str, &str); 49] = [
     ("ALERTS", "notify_on.blocked", "notify · blocked"),
     ("ALERTS", "notify_on.done", "notify · done"),
     ("ALERTS", "notify_on.idle", "notify · idle (turn ended)"),
+    ("ALERTS", "notify.ntfy", "ntfy push URL"),
     ("ALERTS", "ctx_warn", "context warn"),
     ("ALERTS", "ctx_crit", "context critical"),
     ("ALERTS", "stuck_repeats", "stuck after"),
     ("ALERTS", "compact_at", "compacts at"),
-    ("DATA", "retention_days", "keep logs"),
 ];
 
-pub fn items() -> Vec<Item> {
-    ITEMS
-        .iter()
-        .map(|&(group, key, label)| Item { group, key, label })
-        .collect()
+/// Every row: the statusline switches come from `SEGMENTS`, and each chained command and each
+/// model (priced already, or in `models`) has its own.
+pub fn items(cfg: &Config, models: &[String]) -> Vec<Item> {
+    let row = |group, key: &str, label: &str| Item {
+        group,
+        key: key.into(),
+        label: label.into(),
+    };
+    let fixed = |&(group, key, label): &(&'static str, &str, &str)| row(group, key, label);
+    let switches = |group, details: bool| {
+        SEGMENTS
+            .iter()
+            .filter(move |s| s.of.is_empty() != details)
+            .map(move |s| row(group, &format!("hide.{}", s.id), s.label))
+    };
+    let mut out: Vec<Item> = FIRST.iter().map(fixed).collect();
+    out.extend(switches("STATUSLINE", false));
+    out.extend(switches("STATUSLINE DETAILS", true));
+    out.extend(NEXT.iter().map(fixed));
+    let chain = "CHAINED STATUSLINE";
+    out.extend(
+        (0..cfg.chain.commands.len())
+            .map(|i| row(chain, &format!("chain.{i}"), &format!("command {}", i + 1))),
+    );
+    out.push(row(chain, "chain.add", "add a command"));
+    out.push(row(chain, "chain.timeout_ms", "skip when slower than"));
+    let mut priced: Vec<&String> = cfg.prices.keys().chain(models).collect();
+    priced.sort();
+    priced.dedup();
+    out.extend(priced.into_iter().map(|m| {
+        let label = truncate(&crate::tokens::short_model(m), LABEL_W);
+        row(
+            "PRICES ($ PER MILLION TOKENS)",
+            &format!("price.{m}"),
+            &label,
+        )
+    }));
+    out.push(row("DATA", "retention_days", "keep logs"));
+    out
+}
+
+/// Rows you type into.
+pub fn is_text(key: &str) -> bool {
+    key == "notify.ntfy"
+        || key.starts_with("price.")
+        || (key.starts_with("chain.") && key != "chain.timeout_ms")
+}
+
+fn command(key: &str) -> Option<usize> {
+    key.strip_prefix("chain.")?.parse().ok()
+}
+
+/// What the editor opens on.
+pub fn text(cfg: &Config, key: &str) -> String {
+    if let Some(m) = key.strip_prefix("price.") {
+        return cfg
+            .prices
+            .get(m)
+            .map(|p| format!("{} {}", p.input, p.cache_read))
+            .unwrap_or_default();
+    }
+    if let Some(i) = command(key) {
+        return cfg.chain.commands.get(i).cloned().unwrap_or_default();
+    }
+    match key {
+        "notify.ntfy" => cfg.notify.ntfy.clone(),
+        _ => String::new(),
+    }
+}
+
+/// Store what was typed; the reason when it can't be used, with nothing changed.
+pub fn set_text(cfg: &mut Config, key: &str, typed: &str) -> Result<(), String> {
+    let typed = typed.trim();
+    if let Some(m) = key.strip_prefix("price.") {
+        if typed.is_empty() {
+            cfg.prices.remove(m);
+            return Ok(());
+        }
+        let n: Vec<f64> = typed
+            .split([' ', ',', '$'])
+            .filter(|w| !w.is_empty())
+            .map_while(|w| w.parse().ok())
+            .filter(|n: &f64| n.is_finite() && *n >= 0.0)
+            .collect();
+        let words = typed.split([' ', ',', '$']).filter(|w| !w.is_empty());
+        let (2, [input, cache_read]) = (words.count(), n.as_slice()) else {
+            return Err("two prices, input then cache read: 5 0.5".into());
+        };
+        let p = cfg.prices.entry(m.into()).or_default();
+        (p.input, p.cache_read) = (*input, *cache_read);
+        return Ok(());
+    }
+    if let Some(i) = command(key) {
+        if i >= cfg.chain.commands.len() {
+            return Err("that command is gone from the file".into());
+        }
+        if typed.is_empty() {
+            cfg.chain.commands.remove(i);
+        } else {
+            cfg.chain.commands[i] = typed.into();
+        }
+        return Ok(());
+    }
+    match key {
+        "chain.add" if !typed.is_empty() => cfg.chain.commands.push(typed.into()),
+        "notify.ntfy" if !typed.is_empty() && !config::ntfy_ok(typed) => {
+            return Err("needs an http(s) URL, like https://ntfy.sh/your-topic".into());
+        }
+        "notify.ntfy" => cfg.notify.ntfy = typed.into(),
+        _ => {}
+    }
+    Ok(())
 }
 
 /// An on/off row's off-list and id: `hide.<segment>` or `hide_panel.<section>`.
@@ -136,7 +243,19 @@ pub fn value(cfg: &Config, key: &str) -> String {
     if let Some(id) = key.strip_prefix("notify_on.") {
         return on(cfg.notify.on.iter().any(|v| v == id));
     }
+    if let Some(m) = key.strip_prefix("price.") {
+        return cfg.prices.get(m).map_or("not set".into(), |p| {
+            format!("{} in · {} cached", p.input, p.cache_read)
+        });
+    }
+    if let Some(i) = command(key) {
+        return cfg.chain.commands.get(i).cloned().unwrap_or_default();
+    }
     match key {
+        "notify.ntfy" if cfg.notify.ntfy.is_empty() => "off".into(),
+        "notify.ntfy" => cfg.notify.ntfy.clone(),
+        "chain.add" => "⏎".into(),
+        "chain.timeout_ms" => format!("{} ms", cfg.chain.timeout_ms),
         "notify.desktop" => on(cfg.notify.desktop),
         "theme" => cfg.theme.clone(),
         "face" => on(cfg.face),
@@ -261,6 +380,9 @@ pub fn step(cfg: &mut Config, key: &str, dir: i8) {
                 (CompactAt::Pct(p), _) => CompactAt::Pct(nudge(p.into(), 5 * d, 50, 100) as u8),
             }
         }
+        "chain.timeout_ms" => {
+            cfg.chain.timeout_ms = nudge(cfg.chain.timeout_ms as i64, 100 * d, 100, 5_000) as u64;
+        }
         "retention_days" => cfg.retention_days = nudge(cfg.retention_days as i64, d, 1, 90) as u64,
         _ => {}
     }
@@ -302,7 +424,7 @@ pub fn lines(s: &Screen, w: u16, h: u16) -> Vec<Line<'static>> {
     let mut rows: Vec<Vec<Span<'static>>> = Vec::new();
     let mut sel_row = 0;
     let mut group = "";
-    for (i, it) in items().into_iter().enumerate() {
+    for (i, it) in items(s.cfg, s.models).into_iter().enumerate() {
         if it.group != group {
             group = it.group;
             rows.push(vec![Span::styled(
@@ -320,7 +442,8 @@ pub fn lines(s: &Screen, w: u16, h: u16) -> Vec<Line<'static>> {
             label,
             st(if picked { bold } else { Style::default() }),
         )];
-        let v = value(s.cfg, it.key);
+        // A command can hold newlines; a row can't.
+        let v = value(s.cfg, &it.key).replace(char::is_control, " ");
         if let Some(role) = it.key.strip_prefix("color.") {
             let c = pal.role(role).unwrap_or(Color::Reset);
             row.push(Span::styled("■", st(Style::new().fg(c))));
@@ -333,7 +456,7 @@ pub fn lines(s: &Screen, w: u16, h: u16) -> Vec<Line<'static>> {
         rows.push(row);
     }
 
-    let body_h = h - out.len() - 1;
+    let body_h = h - out.len() - 1 - usize::from(s.editor.is_some());
     let start = (sel_row + 1).saturating_sub(body_h);
     let empty: Vec<Span<'static>> = Vec::new();
     for k in 0..body_h {
@@ -347,7 +470,23 @@ pub fn lines(s: &Screen, w: u16, h: u16) -> Vec<Line<'static>> {
         }
         out.push(Line::from(spans));
     }
-    let foot = truncate(s.note.unwrap_or(KEYS), w.saturating_sub(1));
+    if let Some(e) = s.editor {
+        let label = format!(" {}: ", e.label);
+        let [before, under, after] = e.line(w.saturating_sub(label.width() + 1));
+        let cursor = if s.color {
+            Style::new().add_modifier(Modifier::REVERSED)
+        } else {
+            Style::default()
+        };
+        out.push(Line::from(vec![
+            Span::styled(label, st(bold)),
+            Span::raw(before),
+            Span::styled(under, cursor),
+            Span::raw(after),
+        ]));
+    }
+    let keys = if s.editor.is_some() { TYPING } else { KEYS };
+    let foot = truncate(s.note.unwrap_or(keys), w.saturating_sub(1));
     let foot_style = if s.note.is_some() {
         Style::new().fg(Color::Yellow)
     } else {
@@ -397,6 +536,11 @@ pub fn reset(cfg: &mut Config, key: &str) {
         }
         return;
     }
+    // Chained commands stay: emptying one is how it goes.
+    if let Some(m) = key.strip_prefix("price.") {
+        cfg.prices.remove(m);
+        return;
+    }
     let (t, dt) = (&mut cfg.thresholds, &def.thresholds);
     match key {
         "notify.desktop" => cfg.notify.desktop = def.notify.desktop,
@@ -416,6 +560,8 @@ pub fn reset(cfg: &mut Config, key: &str) {
         "stuck_repeats" => t.stuck_repeats = dt.stuck_repeats,
         "compact_at" => t.compact_at = dt.compact_at,
         "retention_days" => cfg.retention_days = def.retention_days,
+        "notify.ntfy" => cfg.notify.ntfy = def.notify.ntfy,
+        "chain.timeout_ms" => cfg.chain.timeout_ms = def.chain.timeout_ms,
         _ => {}
     }
 }
@@ -423,12 +569,11 @@ pub fn reset(cfg: &mut Config, key: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Config, ROLES, SECTIONS, SEGMENTS};
+    use crate::config::{Config, ROLES, SECTIONS};
 
     #[test]
     fn items_cover_every_role_and_feature() {
-        let it = items();
-        assert_eq!(it.len(), 49);
+        let it = items(&Config::default(), &[]);
         for n in crate::config::NOTIFY_ON {
             let i = it
                 .iter()
@@ -439,9 +584,14 @@ mod tests {
         for r in ROLES {
             assert!(it.iter().any(|i| i.key == format!("color.{r}")), "{r}");
         }
-        for f in SEGMENTS {
-            let i = it.iter().find(|i| i.key == format!("hide.{f}")).unwrap();
-            assert_eq!(i.group, "STATUSLINE", "{f}");
+        for f in &SEGMENTS {
+            let i = it.iter().find(|i| i.key == format!("hide.{}", f.id));
+            let group = if f.of.is_empty() {
+                "STATUSLINE"
+            } else {
+                "STATUSLINE DETAILS"
+            };
+            assert_eq!(i.unwrap().group, group, "{}", f.id);
         }
         for f in SECTIONS {
             let i = it
@@ -454,8 +604,65 @@ mod tests {
         groups.dedup();
         assert_eq!(
             groups,
-            ["LOOK", "COLOURS", "STATUSLINE", "PANEL", "ALERTS", "DATA"]
+            [
+                "LOOK",
+                "COLOURS",
+                "STATUSLINE",
+                "STATUSLINE DETAILS",
+                "PANEL",
+                "ALERTS",
+                "CHAINED STATUSLINE",
+                "DATA"
+            ]
         );
+    }
+
+    #[test]
+    fn text_rows_are_typed_and_checked() {
+        let mut c = Config::default();
+        assert!(set_text(&mut c, "notify.ntfy", "ftp://x").is_err());
+        assert_eq!(c, Config::default(), "a refused value changes nothing");
+        set_text(&mut c, "notify.ntfy", " https://ntfy.sh/t ").unwrap();
+        assert_eq!(value(&c, "notify.ntfy"), "https://ntfy.sh/t");
+        set_text(&mut c, "notify.ntfy", "").unwrap();
+        assert_eq!(value(&c, "notify.ntfy"), "off");
+
+        set_text(&mut c, "chain.add", "").unwrap();
+        for cmd in ["a", "b", "c"] {
+            set_text(&mut c, "chain.add", cmd).unwrap();
+        }
+        set_text(&mut c, "chain.1", "bash b.sh").unwrap();
+        assert_eq!(c.chain.commands, ["a", "bash b.sh", "c"]);
+        assert_eq!(text(&c, "chain.1"), "bash b.sh");
+        reset(&mut c, "chain.0");
+        set_text(&mut c, "chain.0", " ").unwrap();
+        assert_eq!(c.chain.commands, ["bash b.sh", "c"]);
+        assert!(set_text(&mut c, "chain.7", "x").is_err());
+        let keys: Vec<String> = items(&c, &[]).into_iter().map(|i| i.key).collect();
+        assert!(keys.contains(&"chain.1".into()) && !keys.contains(&"chain.2".into()));
+    }
+
+    #[test]
+    fn price_rows() {
+        let key = "price.claude-opus-5-6";
+        let mut c = Config::default();
+        assert_eq!(value(&c, key), "not set");
+        for bad in ["five", "5", "5 x", "5 0.5 1", "-1 2", "5 inf"] {
+            assert!(set_text(&mut c, key, bad).is_err(), "{bad}");
+        }
+        set_text(&mut c, key, "$4, 0.4").unwrap();
+        assert_eq!(c.prices["claude-opus-5-6"].cache_read, 0.4);
+        assert_eq!(value(&c, key), "4 in · 0.4 cached");
+        assert_eq!(text(&c, key), "4 0.4");
+        let models = ["claude-haiku-5-5".to_string(), "claude-opus-5-6".into()];
+        let rows: Vec<String> = items(&c, &models)
+            .into_iter()
+            .filter(|i| i.key.starts_with("price."))
+            .map(|i| i.label)
+            .collect();
+        assert_eq!(rows, ["haiku-5-5", "opus-5-6"]);
+        set_text(&mut c, key, "").unwrap();
+        assert!(c.prices.is_empty());
     }
 
     #[test]
@@ -473,14 +680,18 @@ mod tests {
 
     #[test]
     fn every_item_has_a_value_and_steps_back() {
-        for i in items() {
+        for i in items(&Config::default(), &["claude-opus-5-6".into()]) {
             let mut c = Config::default();
-            let before = value(&c, i.key);
+            let before = value(&c, &i.key);
             assert!(!before.is_empty(), "{}", i.key);
-            step(&mut c, i.key, 1);
-            assert_ne!(value(&c, i.key), before, "{} didn't change", i.key);
-            step(&mut c, i.key, -1);
-            assert_eq!(value(&c, i.key), before, "{} didn't come back", i.key);
+            step(&mut c, &i.key, 1);
+            if is_text(&i.key) {
+                assert_eq!(c, Config::default(), "{} is typed, not stepped", i.key);
+                continue;
+            }
+            assert_ne!(value(&c, &i.key), before, "{} didn't change", i.key);
+            step(&mut c, &i.key, -1);
+            assert_eq!(value(&c, &i.key), before, "{} didn't come back", i.key);
             assert_eq!(c, Config::default(), "{}", i.key);
         }
     }
@@ -697,11 +908,11 @@ mod tests {
 
     #[test]
     fn task_checklist_is_listed_and_on() {
-        let it = items();
+        let it = items(&Config::default(), &[]);
         let t = it.iter().find(|i| i.label == "task checklist").unwrap();
         assert_eq!(t.key, "hide_panel.tasks");
         assert_eq!(t.group, "PANEL");
-        assert_eq!(value(&Config::default(), t.key), "on");
+        assert_eq!(value(&Config::default(), &t.key), "on");
     }
 }
 
@@ -717,6 +928,8 @@ mod screen_tests {
             &Screen {
                 cfg,
                 sel,
+                models: &[],
+                editor: None,
                 path: "~/.config/ari/config.toml",
                 error: None,
                 note: None,
@@ -740,8 +953,8 @@ mod screen_tests {
 
     #[test]
     fn screen_lists_groups_and_marks_selection() {
-        let out = draw(&Config::default(), 0, 100, 40);
-        assert_eq!(out.len(), 40);
+        let out = draw(&Config::default(), 0, 100, 60);
+        assert_eq!(out.len(), 60);
         fits(&out, 100);
         let text = to_plain(&out);
         for want in [
@@ -749,6 +962,7 @@ mod screen_tests {
             "LOOK",
             "COLOURS",
             "STATUSLINE",
+            "STATUSLINE DETAILS",
             "PANEL",
             "▸ theme",
             "task checklist",
@@ -761,7 +975,7 @@ mod screen_tests {
 
     #[test]
     fn short_window_keeps_selection_visible() {
-        let last = items().len() - 1;
+        let last = items(&Config::default(), &[]).len() - 1;
         let out = draw(&Config::default(), last, 80, 12);
         assert_eq!(out.len(), 12);
         let text = to_plain(&out);
@@ -785,6 +999,8 @@ mod screen_tests {
             &Screen {
                 cfg: &cfg,
                 sel: 0,
+                models: &[],
+                editor: None,
                 path: "p",
                 error: Some("expected `=` at line 3"),
                 note: Some("couldn't save: denied"),
@@ -810,6 +1026,8 @@ mod screen_tests {
             &Screen {
                 cfg: &cfg,
                 sel: 0,
+                models: &[],
+                editor: None,
                 path: "p",
                 error: Some(
                     "TOML parse error at line 1, column 11\n  |\n1 | face = [[[\n  |  ^\nunclosed array",
@@ -835,6 +1053,8 @@ mod screen_tests {
         let s = |preview| Screen {
             cfg: &cfg,
             sel: 0,
+            models: &[],
+            editor: None,
             path: "p",
             error: None,
             note: None,
@@ -846,6 +1066,38 @@ mod screen_tests {
         assert!(to_plain(&wide).contains("PREVIEW"));
         let narrow = lines(&s(Some(vec![Line::from("PREVIEW")])), 100, 20);
         assert!(!to_plain(&narrow).contains("PREVIEW"));
+    }
+
+    #[test]
+    fn typing_shows_the_line_and_its_keys() {
+        let mut cfg = Config::default();
+        cfg.chain.commands = vec!["if x;\nthen y; fi ".repeat(300)];
+        let models = [];
+        let its = items(&cfg, &models);
+        let sel = its.iter().position(|i| i.key == "chain.0").unwrap();
+        let e = Editor::new("chain.0", &its[sel].label, &text(&cfg, "chain.0"));
+        let mut s = Screen {
+            cfg: &cfg,
+            sel,
+            models: &models,
+            editor: Some(&e),
+            path: "p",
+            error: None,
+            note: None,
+            preview: None,
+            color: false,
+        };
+        let out = lines(&s, 60, 14);
+        assert_eq!(out.len(), 14);
+        fits(&out, 60);
+        let text = to_plain(&out);
+        let rows: Vec<&str> = text.lines().collect();
+        assert!(rows[12].starts_with(" command 1: "), "{text}");
+        assert!(rows[12].contains("then y; fi"), "{text}");
+        assert!(rows[13].contains("⏎ save · esc cancel"), "{text}");
+        assert!(text.contains("▸ command 1"), "{text}");
+        s.note = Some("needs an http(s) URL");
+        assert!(to_plain(&lines(&s, 60, 14)).ends_with("needs an http(s) URL"));
     }
 
     #[test]
@@ -864,6 +1116,8 @@ mod screen_tests {
             &Screen {
                 cfg: &cfg,
                 sel: 16,
+                models: &[],
+                editor: None,
                 path: "~/.config/ari/config.toml",
                 error: None,
                 note: None,

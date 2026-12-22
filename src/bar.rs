@@ -166,7 +166,7 @@ pub fn app_limits(
         .filter_map(|(app, five, seven)| {
             let parts: Vec<String> = [("5h", five), ("7d", seven)]
                 .into_iter()
-                .filter(|(n, l)| l.is_some() && !cfg.hide.iter().any(|h| h == n))
+                .filter(|(n, l)| l.is_some() && cfg.shows(n))
                 .map(|(n, l)| limit(n, *l, now_ms, cfg, color))
                 .collect();
             let name = app.split(' ').next().unwrap_or(app);
@@ -180,7 +180,7 @@ fn limit(name: &str, l: Option<Limit>, now_ms: u64, cfg: &Config, color: bool) -
     match l {
         Some(l) => {
             let pct = paint(color, level_color(l.pct, cfg), &format!("{:.0}%", l.pct));
-            if l.resets_at > 0 {
+            if l.resets_at > 0 && cfg.shows("resets") {
                 format!("{name} {pct} {}", countdown(l.resets_at, now_ms))
             } else {
                 format!("{name} {pct}")
@@ -246,7 +246,8 @@ pub fn render(
     // ARI can't judge the session, so it says so instead of claiming IDLE.
     let hooked = st.first_t > 0;
     let note = st.verdict_note(v).filter(|_| hooked);
-    let mut segs: Vec<String> = vec![if let Some(note) = note {
+    let shown = |id: &str| cfg.shows(id);
+    let verdict = if let Some(note) = note {
         paint(
             color,
             "1;33",
@@ -254,7 +255,7 @@ pub fn render(
         )
     } else if hooked {
         let burned = Some(v)
-            .filter(|v| *v == Verdict::Stuck)
+            .filter(|v| *v == Verdict::Stuck && shown("stuck_tokens"))
             .and_then(|_| stuck_tokens(st, x, cfg.thresholds.stuck_repeats))
             .map(|n| format!(" · {} tok", fmt_tokens(n)))
             .unwrap_or_default();
@@ -270,17 +271,22 @@ pub fn render(
         } else {
             paint(color, "2", "– not tracked")
         }
-    }];
-    if let Some(r) = st.redoing() {
+    };
+    let mut segs: Vec<String> = Vec::new();
+    if shown("verdict") {
+        segs.push(verdict);
+    }
+    if shown("redo")
+        && let Some(r) = st.redoing()
+    {
         segs.push(paint(color, "33", &format!("⟲ redo ×{}", r.n)));
     }
+    let from_hooks = |id: &str| hooked && shown(id);
     let flags = st.turn_flags().len();
-    if hooked && flags > 0 {
+    if from_hooks("test_changes") && flags > 0 {
         let s = if flags == 1 { "" } else { "s" };
         segs.push(paint(color, "1;33", &format!("⚠ {flags} test change{s}")));
     }
-    let shown = |id: &str| !cfg.hide.iter().any(|h| h == id);
-    let from_hooks = |id: &str| hooked && shown(id);
     if shown("conflicts")
         && let Some(c) = crate::conflicts::summary(&x.conflicts)
     {
@@ -348,7 +354,7 @@ pub fn render(
                     &format!("{} {:.0}%", cells(p / 100.0, 5, '▰', '▱'), p)
                 ) + &x
                     .compacts_in
-                    .filter(|n| *n <= COMPACT_SOON)
+                    .filter(|n| *n <= COMPACT_SOON && shown("compact_forecast"))
                     .map(|n| format!(" ~{n}t"))
                     .unwrap_or_default()
             ),
@@ -363,7 +369,7 @@ pub fn render(
         }
         if shown("7d") {
             let mut seg = limit("7d", u.seven_d, now_ms, cfg, color);
-            if let Some(eta) = x.week_eta {
+            if let Some(eta) = x.week_eta.filter(|_| shown("week_warning")) {
                 let at = now_ms + eta;
                 let tag = format!(
                     "▲{} {}",
@@ -398,7 +404,7 @@ pub fn render(
     };
     loop {
         let line = segs.join(&sep);
-        if segs.len() == 1 || visible_width(&line) <= width {
+        if segs.len() <= 1 || visible_width(&line) <= width {
             return if cfg.ascii {
                 crate::ascii::map(&line)
             } else {
@@ -544,6 +550,86 @@ mod tests {
         assert!(row.starts_with("↻ STUCK · 250 tok │"), "{row}");
         let row = render(&st, &u, &Extras::default(), cfg, NOW, 200, false);
         assert!(row.starts_with("↻ STUCK │"), "{row}");
+    }
+
+    #[test]
+    fn every_switch_removes_its_own_text_and_nothing_else() {
+        let (mut st, u) = sample();
+        st.errors[0].retries = 3;
+        st.errors[0].first_t = 20;
+        st.recent.push_back((false, "Bash:cargo build".into()));
+        st.redo = Some(crate::state::Redo {
+            n: 3,
+            ..Default::default()
+        });
+        st.test_flags.push_back(crate::state::TestFlag {
+            t: NOW,
+            path: "/r/a.rs".into(),
+            kind: "skip added".into(),
+        });
+        st.test_runs.push_back(TestRun {
+            t: NOW,
+            pass: 70,
+            ..Default::default()
+        });
+        let x = Extras {
+            samples: tok_samples(),
+            compacts_in: Some(4),
+            week_eta: Some(3_600_000),
+            conflicts: vec![crate::conflicts::Conflict {
+                path: "/x/a.rs".into(),
+                other: "tankobon #bbbb".into(),
+            }],
+            tokens: Some(TokenCache {
+                main: crate::tokens::Ledger {
+                    input: 6_200_000,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let marks = [
+            ("verdict", "↻ STUCK"),
+            ("redo", "⟲ redo ×3"),
+            ("test_changes", "⚠ 1 test change"),
+            ("conflicts", "⚠ a.rs also in"),
+            ("now", " thinking"),
+            ("tasks", "4/7"),
+            ("agents", "2 agents"),
+            ("errors", "✗ 1"),
+            ("tests", "✓ 70 tests"),
+            ("ctx", "ctx "),
+            ("5h", "5h "),
+            ("7d", "7d "),
+            ("cost", "$2.69"),
+            ("tokens", "6.2M tok"),
+            ("stuck_tokens", " · 250 tok"),
+            ("compact_forecast", " ~4t"),
+            ("resets", "↺"),
+            ("week_warning", "▲"),
+        ];
+        let row = |hide: &[&str]| {
+            let cfg = Config {
+                hide: hide.iter().map(|s| s.to_string()).collect(),
+                ..Config::default()
+            };
+            render(&st, &u, &x, &cfg, NOW, 1_000, false)
+        };
+        let all = row(&[]);
+        assert_eq!(marks.len(), crate::config::SEGMENTS.len());
+        for seg in &crate::config::SEGMENTS {
+            let out = row(&[seg.id]);
+            for (id, mark) in marks {
+                assert!(all.contains(mark), "{mark} in {all}");
+                let child = crate::config::SEGMENTS.iter().find(|s| s.id == id).unwrap();
+                let gone = id == seg.id || child.of == [seg.id];
+                assert_eq!(!out.contains(mark), gone, "{id} without {}: {out}", seg.id);
+            }
+        }
+        let every: Vec<&str> = marks.iter().map(|m| m.0).collect();
+        assert_eq!(row(&every), "");
+        assert_eq!(row(&["verdict"]).split(" │ ").next(), Some("⟲ redo ×3"));
     }
 
     #[test]

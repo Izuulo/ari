@@ -200,14 +200,14 @@ Progress comes only from Claude Code's own task list. When there isn't one, a Ma
 
 ## Config
 
-Press `s` in `ari watch` (panel, hub or `--all` list) for the settings screen: theme, colours, what the statusline and the panel show, alerts. Every change saves to `~/.config/ari/config.toml` and shows at once, with a live preview of your statusline row and panel beside the list when the window is 110 wide. Edits you make to the file by hand apply live too, and `ari doctor` points out anything it can't read.
+Press `s` in `ari watch` (panel, hub or `--all` list) for the settings screen: theme, colours, a switch for everything in the statusline and every panel section, alerts, chained commands and prices. `←`/`→` change a value; `⏎` on a text row (a chained command, the ntfy URL, a price) opens it for typing, `⏎` saves and `esc` cancels. Empty a chained command to remove it. Every change saves to `~/.config/ari/config.toml` and shows at once, with a live preview of your statusline row and panel beside the list when the window is 110 wide. Edits you make to the file by hand apply live too, and `ari doctor` points out anything it can't read.
 
 Every key is optional:
 
 ```toml
 position = "top"            # ARI's row above or below your chained statusline
 theme = "default"           # default · soft · vivid · colorblind · mono · claude · codex · deepseek · auto
-hide = ["cost"]             # statusline segments to drop: conflicts now tasks agents errors tests ctx 5h 7d cost tokens
+hide = ["cost"]             # statusline items to switch off, see below
 hide_panel = ["turns"]      # panel sections to drop: tasks (the checklist bar) agents errors usage session calls turns git
 face = false                # the little (•_•) in the panel header
 bell = false                # ring the terminal bell when Claude needs you (ari watch)
@@ -244,6 +244,24 @@ cache_read = 0.0
 [colors]                    # override one colour of the theme: a name, "#rrggbb" or 0–255
 good = "#5fd787"            # roles: good warn bad accent highlight info muted bar
 ```
+
+Everything in the statusline has a switch. Put its id in `hide`, or flip it on the settings screen; with all of them off ARI prints no row at all, only your chained statusline.
+
+| `hide` id | What it is |
+|---|---|
+| `verdict` | ON TRACK, STUCK, NEEDS YOU, DONE… |
+| `redo` | `⟲ redo ×N`, work repeated after a compaction |
+| `test_changes` | `⚠ N test changes` |
+| `conflicts` | another session editing the same file |
+| `now` | the current step |
+| `tasks` | the progress bar |
+| `agents` `errors` `tests` | running subagents, open errors, the last test result |
+| `ctx` `5h` `7d` | context and the two limits |
+| `cost` `tokens` | what the session has used |
+| `stuck_tokens` | the tokens spent since STUCK began, next to the verdict |
+| `compact_forecast` | `~4t`, turns until auto-compact, next to `ctx` |
+| `resets` | `↺2h`, when a limit resets |
+| `week_warning` | `▲Thu 14:00`, when the weekly limit runs out at this pace |
 
 | Theme | Looks like |
 |---|---|
