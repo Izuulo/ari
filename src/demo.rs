@@ -132,6 +132,7 @@ pub fn frame_for(
             let u = Usage {
                 model: Some(model.into()),
                 ctx_size: Some(272_000),
+                window: Some(272_000),
                 ctx_used: u.ctx_pct.map(|p| (p * 2720.0) as u64),
                 cost_usd: None,
                 api_duration_ms: None,
@@ -180,6 +181,7 @@ fn claude_frame(rec: &Rec, events: &[Event], progress_ms: u64) -> (State, Usage,
     let u = Usage {
         ctx_pct: Some(8.0 + 26.0 * f),
         ctx_size: Some(200_000),
+        window: Some(200_000),
         ctx_used: Some(((8.0 + 26.0 * f) * 2000.0) as u64),
         five_h: Some(Limit {
             pct: 22.0 + f,

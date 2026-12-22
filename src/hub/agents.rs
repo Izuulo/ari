@@ -64,6 +64,8 @@ pub(crate) fn state_text(i: &Input, a: &Agent) -> (String, Style) {
             "done {}",
             age(i.now.saturating_sub(a.ended_t.unwrap_or(a.last_t)))
         )
+    } else if i.st.compacting(a, i.now) {
+        return ("⟲ compacting".into(), warn());
     } else if g == "?" {
         "stale".into()
     } else if g == "↻" {

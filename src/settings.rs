@@ -1,6 +1,6 @@
 //! The settings screen in `ari watch` (`s`): every row, its value, how it steps, and the screen.
 
-use crate::config::{self, COLOR_CYCLE, Config, Look, Position, THEMES};
+use crate::config::{self, COLOR_CYCLE, CompactAt, Config, Look, Position, THEMES};
 use crate::event::truncate;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -88,7 +88,7 @@ const ITEMS: [(&str, &str, &str); 49] = [
     ("ALERTS", "ctx_warn", "context warn"),
     ("ALERTS", "ctx_crit", "context critical"),
     ("ALERTS", "stuck_repeats", "stuck after"),
-    ("ALERTS", "compact_pct", "compact at"),
+    ("ALERTS", "compact_at", "compacts at"),
     ("DATA", "retention_days", "keep logs"),
 ];
 
@@ -155,7 +155,10 @@ pub fn value(cfg: &Config, key: &str) -> String {
         "max_width" => cfg.max_width.to_string(),
         "ctx_warn" => format!("{}%", t.ctx_warn),
         "ctx_crit" => format!("{}%", t.ctx_crit),
-        "compact_pct" => format!("{}%", t.compact_pct),
+        "compact_at" => match t.compact_at {
+            CompactAt::Auto => "auto".into(),
+            CompactAt::Pct(p) => format!("{p}%"),
+        },
         "stuck_repeats" => format!("{} repeats", t.stuck_repeats),
         "retention_days" if cfg.retention_days == 1 => "1 day".into(),
         "retention_days" => format!("{} days", cfg.retention_days),
@@ -249,7 +252,15 @@ pub fn step(cfg: &mut Config, key: &str, dir: i8) {
             t.ctx_crit = nudge(t.ctx_crit.into(), 5 * d, t.ctx_warn as i64 + 5, 100) as u8
         }
         "stuck_repeats" => t.stuck_repeats = nudge(t.stuck_repeats.into(), d, 2, 10) as u8,
-        "compact_pct" => t.compact_pct = nudge(t.compact_pct.into(), 5 * d, 50, 100) as u8,
+        // `auto` sits at both ends of 50% to 100%.
+        "compact_at" => {
+            t.compact_at = match (t.compact_at, d > 0) {
+                (CompactAt::Auto, true) => CompactAt::Pct(50),
+                (CompactAt::Auto, false) => CompactAt::Pct(100),
+                (CompactAt::Pct(100..), true) | (CompactAt::Pct(..=50), false) => CompactAt::Auto,
+                (CompactAt::Pct(p), _) => CompactAt::Pct(nudge(p.into(), 5 * d, 50, 100) as u8),
+            }
+        }
         "retention_days" => cfg.retention_days = nudge(cfg.retention_days as i64, d, 1, 90) as u64,
         _ => {}
     }
@@ -403,7 +414,7 @@ pub fn reset(cfg: &mut Config, key: &str) {
         "ctx_warn" => t.ctx_warn = dt.ctx_warn,
         "ctx_crit" => t.ctx_crit = dt.ctx_crit,
         "stuck_repeats" => t.stuck_repeats = dt.stuck_repeats,
-        "compact_pct" => t.compact_pct = dt.compact_pct,
+        "compact_at" => t.compact_at = dt.compact_at,
         "retention_days" => cfg.retention_days = def.retention_days,
         _ => {}
     }
@@ -527,11 +538,7 @@ mod tests {
             step(&mut c, "ctx_warn", -1);
         }
         assert_eq!(c.thresholds.ctx_warn, 5);
-        for (key, lo, hi) in [
-            ("stuck_repeats", 2, 10),
-            ("compact_pct", 50, 100),
-            ("retention_days", 1, 90),
-        ] {
+        for (key, lo, hi) in [("stuck_repeats", 2, 10), ("retention_days", 1, 90)] {
             let mut c = Config::default();
             for _ in 0..200 {
                 step(&mut c, key, -1);
@@ -578,9 +585,29 @@ mod tests {
         step(&mut c, "retention_days", -1);
         step(&mut c, "max_width", -1);
         assert_eq!((c.retention_days, c.max_width), (364, 280));
-        c.thresholds.compact_pct = 30;
-        step(&mut c, "compact_pct", -1);
-        assert_eq!(c.thresholds.compact_pct, 30);
+        c.thresholds.compact_at = CompactAt::Pct(30);
+        step(&mut c, "compact_at", 1);
+        assert_eq!(c.thresholds.compact_at, CompactAt::Pct(35));
+        c.thresholds.compact_at = CompactAt::Pct(255);
+        step(&mut c, "compact_at", 1);
+        assert_eq!(c.thresholds.compact_at, CompactAt::Auto);
+    }
+
+    #[test]
+    fn compact_at_cycles_through_auto() {
+        let mut c = Config::default();
+        assert_eq!(value(&c, "compact_at"), "auto");
+        step(&mut c, "compact_at", 1);
+        assert_eq!(value(&c, "compact_at"), "50%");
+        step(&mut c, "compact_at", -1);
+        assert_eq!(value(&c, "compact_at"), "auto");
+        step(&mut c, "compact_at", -1);
+        assert_eq!(value(&c, "compact_at"), "100%");
+        step(&mut c, "compact_at", 1);
+        assert_eq!(value(&c, "compact_at"), "auto");
+        step(&mut c, "compact_at", -1);
+        reset(&mut c, "compact_at");
+        assert_eq!(value(&c, "compact_at"), "auto");
     }
 
     #[test]

@@ -7,7 +7,7 @@ expression: "show(&s, &x, now, v, 168, 49)"
 ╭─ graph ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── 3 agents · 1 link ─╮
 │                                                                  ┏━ ✓ main ━━━━━━━━━━━━━━━━━━━━━━━┓                                                                  │
 │                                                                  ┃ haiku-5-5 · main               ┃                                                                  │
-│                                                                  ┃ ctx ▰▰▱▱▱▱▱▱▱▱▱▱▱▱ 17% 34k     ┃                                                                  │
+│                                                                  ┃ ctx ▰▱▱▱▱▱▱▱▱▱▱▱▱▱ 9% 34k      ┃                                                                  │
 │                                                                  ┃ —                              ┃                                                                  │
 │                                                                  ┃                                ┃                                                                  │
 │                                                                  ┃ 7 calls · 160k tok             ┃                                                                  │
@@ -17,7 +17,7 @@ expression: "show(&s, &x, now, v, 168, 49)"
 │                                                                   ↩ result  │                           ↩ result  │                                                  │
 │                                               ╭─ ✓ checker ─────────────────┴──╮    ╭─ ✓ writer ──────────────────┴──╮                                               │
 │                                               │ haiku-5-5 · general-purpose    │    │ haiku-5-5 · general-purpose    │                                               │
-│                                               │ ctx ▰▰▱▱▱▱▱▱▱▱▱▱▱▱ 11% 22k     │    │ ctx ▰▰▱▱▱▱▱▱▱▱▱▱▱▱ 11% 22k     │                                               │
+│                                               │ ctx ▰▱▱▱▱▱▱▱▱▱▱▱▱▱ 6% 22k      │    │ ctx ▰▱▱▱▱▱▱▱▱▱▱▱▱▱ 6% 22k      │                                               │
 │                                               │ I read notes.md, which has 3 … │    │ The checker confirmed that no… │                                               │
 │                                               │ ✉ ← writer: notes.md is ready… │    │ ✉ ← checker: notes.md has 3 l… │                                               │
 │                                               │ 4 calls · 82k tok              │    │ 3 calls · 83k tok              │                                               │

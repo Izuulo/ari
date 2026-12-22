@@ -217,7 +217,12 @@ impl App {
                 })
                 .flatten();
             self.x.samples = burn::recent(dir);
-            self.x.compacts_in = burn::forecast(dir, &self.st, &self.cfg);
+            let window = crate::window::Window::of_session(
+                &self.usage,
+                self.session_app,
+                self.x.tokens.as_ref(),
+            );
+            self.x.compacts_in = burn::forecast(dir, &self.st, window.compacts_pct(&self.cfg));
             self.x.plan = state::plan_file(&self.st);
             let id = dir.file_name().unwrap_or_default().to_string_lossy();
             let model = (self.usage.model.as_deref()).unwrap_or(self.session_app.as_str());

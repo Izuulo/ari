@@ -8,7 +8,7 @@ use std::path::Path;
 pub const STALE_MS: u64 = 300_000;
 const RECENT: usize = 10;
 const MAX_ERRORS: usize = 100;
-const CACHE_VERSION: u32 = 18;
+const CACHE_VERSION: u32 = 19;
 const CALLS: usize = 30;
 const STUCK_WINDOW: usize = 10;
 const RECENT_CALLS: usize = 40;
@@ -26,6 +26,8 @@ pub const TEST_FLAGS: usize = 20;
 const RISKY_KEEP: usize = 20;
 const FILE_EDITS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 const READS: [&str; 3] = ["Read", "Grep", "Glob"];
+/// The longest a compaction counts as still running.
+const COMPACTING_MS: u64 = 10 * 60_000;
 /// Repeats of earlier work after a compaction that count as redoing it.
 const REDO_MIN: u32 = 3;
 /// Main's successful work calls remembered for redo detection.
@@ -354,8 +356,11 @@ pub struct Agent {
     pub lane: VecDeque<(u64, u16)>,
     /// Files it edited, by path as shown.
     pub files: BTreeMap<String, FileRec>,
-    /// Its context window when known (`ari hub --all` sets each session's); else the session's.
-    pub ctx_size: Option<u64>,
+    /// `ari hub --all` only: its context window, since sessions differ.
+    #[serde(skip)]
+    pub window: Option<crate::window::Window>,
+    /// Its compaction's start; `None` once it finished or the agent did anything else.
+    pub compacting: Option<u64>,
     /// `ari hub --all` only: a session's lead carries (turn active, verdict) of its session.
     #[serde(skip)]
     pub session: Option<(bool, Verdict)>,
@@ -538,6 +543,12 @@ impl State {
         ) && let Some(a) = self.agents.iter_mut().find(|a| a.id == aid)
         {
             a.waiting = None;
+        }
+        // PreCompact can come long before the compaction, with the agent working on meanwhile.
+        if !matches!(ev.e.as_str(), "PreCompact" | "Notification")
+            && let Some(a) = self.agents.iter_mut().find(|a| a.id == aid)
+        {
+            a.compacting = None;
         }
         match ev.e.as_str() {
             "UserPromptSubmit" => {
@@ -755,7 +766,14 @@ impl State {
                     );
                 }
             }
+            // Subagents compact too; the rest of these is about main's context.
+            "PreCompact" | "PostCompact" if aid != "main" => {
+                if ev.e == "PreCompact" {
+                    self.agent_mut(aid, ev).compacting = Some(ev.t);
+                }
+            }
             "PreCompact" => {
+                self.agents[0].compacting = Some(ev.t);
                 self.compacted_at = Some(ev.t);
                 self.compactions
                     .push_back((ev.t, ev.kind.clone().unwrap_or_else(|| "auto".into())));
@@ -764,7 +782,10 @@ impl State {
                 }
                 self.open_redo(ev.t);
             }
-            "PostCompact" => self.open_redo(ev.t),
+            "PostCompact" => {
+                self.compacted_at = Some(ev.t);
+                self.open_redo(ev.t);
+            }
             "Stop" => {
                 self.needs_you = None;
                 for e in self
@@ -1217,6 +1238,12 @@ impl State {
             return Verdict::Retrying;
         }
         Verdict::OnTrack
+    }
+
+    /// Is this agent compacting right now? A compaction cut short leaves no event, so it ages out.
+    pub fn compacting(&self, a: &Agent, now: u64) -> bool {
+        a.compacting
+            .is_some_and(|t| now.saturating_sub(t) < COMPACTING_MS)
     }
 
     fn open_redo(&mut self, t: u64) {
@@ -2587,6 +2614,44 @@ mod tests {
         );
         std::fs::write(dir.join("state.json"), stale).unwrap();
         assert_eq!(load_session(&dir).turns, 1);
+    }
+
+    #[test]
+    fn a_subagents_compaction_is_not_mains() {
+        let mut s = State::default();
+        for ev in [
+            at(10, "UserPromptSubmit", None),
+            at(20, "SubagentStart", Some("a1")),
+            at(30, "PreCompact", Some("a1")),
+        ] {
+            s.apply(&ev);
+        }
+        let (main, sub) = (s.agents[0].clone(), s.agents[1].clone());
+        assert!(s.compacting(&sub, 40) && !s.compacting(&main, 40));
+        s.apply(&at(50, "PostCompact", Some("a1")));
+        assert_eq!(s.agents[1].compacting, None);
+        assert_eq!((s.compacted_at, s.compactions.len()), (None, 0));
+        assert!(s.redo.is_none());
+    }
+
+    #[test]
+    fn compacting_ends_with_anything_the_agent_does_next() {
+        for next in ["PostCompact", "PreToolUse", "UserPromptSubmit", "Stop"] {
+            let mut s = State::default();
+            s.apply(&at(10, "UserPromptSubmit", None));
+            s.apply(&at(20, "SubagentStart", Some("a1")));
+            s.apply(&at(30, "PreCompact", None));
+            s.apply(&at(31, "PostToolUse", Some("a1")));
+            s.apply(&at(32, "Notification", None));
+            assert!(s.compacting(&s.agents[0], 40), "another agent's event");
+            s.apply(&at(60, next, None));
+            assert!(!s.compacting(&s.agents[0], 60), "{next}");
+        }
+        let mut s = State::default();
+        s.apply(&at(10, "PreCompact", None));
+        assert!(!s.compacting(&s.agents[0], 10 + COMPACTING_MS), "ages out");
+        s.apply(&at(90, "PostCompact", None));
+        assert_eq!(s.compacted_at, Some(90), "the drop is when it finished");
     }
 
     #[test]

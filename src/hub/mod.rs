@@ -12,6 +12,7 @@ use crate::config::{Config, Look};
 use crate::state::{Agent, State};
 use crate::tokens::Ledger;
 use crate::usage::Usage;
+use crate::window::Window;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -440,6 +441,22 @@ pub(crate) fn ledger<'a>(i: &'a Input, a: &Agent) -> Option<&'a Ledger> {
     }
 }
 
+/// The window an agent's context is measured against.
+pub(crate) fn window_of(i: &Input, a: &Agent) -> Window {
+    a.window.unwrap_or_else(|| {
+        let t = i.x.tokens.as_ref();
+        let s = Window::of_session(i.u, i.x.app, t);
+        if a.id == "main" {
+            s
+        } else {
+            s.of_agent(
+                crate::window::session_model(i.u, t.map(|t| &t.main)),
+                ledger(i, a),
+            )
+        }
+    })
+}
+
 /// Context in use: (tokens, percent of the window).
 pub(crate) fn ctx_of(i: &Input, a: &Agent) -> Option<(u64, f64)> {
     let used = ledger(i, a).map_or(0, |l| l.ctx);
@@ -448,9 +465,7 @@ pub(crate) fn ctx_of(i: &Input, a: &Agent) -> Option<(u64, f64)> {
     {
         return Some((n, pct));
     }
-    // shortcut: subagents use the main window size; a subagent on a model with another window is off.
-    let size = a.ctx_size.or(i.u.ctx_size).unwrap_or(200_000).max(1);
-    (used > 0).then(|| (used, used as f64 * 100.0 / size as f64))
+    (used > 0).then(|| (used, window_of(i, a).pct(used)))
 }
 
 pub(crate) struct Areas {

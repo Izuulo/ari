@@ -170,14 +170,74 @@ pub struct Chain {
     pub timeout_ms: u64,
 }
 
+/// Where the session auto-compacts: worked out from its window, or a fixed % of it.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(from = "RawCompactAt", into = "RawCompactAt")]
+pub enum CompactAt {
+    #[default]
+    Auto,
+    Pct(u8),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum RawCompactAt {
+    Pct(u8),
+    Word(String),
+}
+
+impl From<RawCompactAt> for CompactAt {
+    fn from(r: RawCompactAt) -> Self {
+        match r {
+            RawCompactAt::Pct(p) => CompactAt::Pct(p),
+            RawCompactAt::Word(_) => CompactAt::Auto,
+        }
+    }
+}
+
+impl From<CompactAt> for RawCompactAt {
+    fn from(c: CompactAt) -> Self {
+        match c {
+            CompactAt::Pct(p) => RawCompactAt::Pct(p),
+            CompactAt::Auto => RawCompactAt::Word("auto".into()),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(default)]
+#[serde(from = "RawThresholds")]
 pub struct Thresholds {
     pub ctx_warn: u8,
     pub ctx_crit: u8,
     pub stuck_repeats: u8,
-    /// Context % where Claude Code auto-compacts, for the forecast.
-    pub compact_pct: u8,
+    pub compact_at: CompactAt,
+}
+
+/// `Thresholds` as files hold it, 0.4's `compact_pct` included.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawThresholds {
+    ctx_warn: Option<u8>,
+    ctx_crit: Option<u8>,
+    stuck_repeats: Option<u8>,
+    compact_at: Option<CompactAt>,
+    compact_pct: Option<u8>,
+}
+
+impl From<RawThresholds> for Thresholds {
+    fn from(r: RawThresholds) -> Self {
+        let d = Thresholds::default();
+        Thresholds {
+            ctx_warn: r.ctx_warn.unwrap_or(d.ctx_warn),
+            ctx_crit: r.ctx_crit.unwrap_or(d.ctx_crit),
+            stuck_repeats: r.stuck_repeats.unwrap_or(d.stuck_repeats),
+            // The settings screen saved every key, so 90, the old default, was rarely a choice.
+            compact_at: r.compact_at.unwrap_or(match r.compact_pct {
+                None | Some(90) => CompactAt::Auto,
+                Some(p) => CompactAt::Pct(p),
+            }),
+        }
+    }
 }
 
 /// Verdict ids `notify.on` accepts, in settings order.
@@ -247,7 +307,7 @@ impl Default for Thresholds {
             ctx_warn: 60,
             ctx_crit: 80,
             stuck_repeats: 3,
-            compact_pct: 90,
+            compact_at: CompactAt::Auto,
         }
     }
 }
@@ -411,6 +471,30 @@ mod tests {
         v.bump(Surface::Hub);
         assert_eq!(v.get(Surface::Hub), Look::Calm);
         assert_eq!(v.get(Surface::Watch), Look::Full);
+    }
+
+    #[test]
+    fn compact_at_parses_and_takes_over_compact_pct() {
+        let at = |t: &str| parse(&format!("[thresholds]\n{t}\n")).thresholds.compact_at;
+        assert_eq!(parse("").thresholds.compact_at, CompactAt::Auto);
+        assert_eq!(at("compact_at = \"auto\""), CompactAt::Auto);
+        assert_eq!(at("compact_at = 85"), CompactAt::Pct(85));
+        assert_eq!(at("compact_pct = 90"), CompactAt::Auto, "the old default");
+        assert_eq!(at("compact_pct = 75"), CompactAt::Pct(75));
+        assert_eq!(
+            at("compact_pct = 75\ncompact_at = \"auto\""),
+            CompactAt::Auto
+        );
+        let c = parse("[thresholds]\nctx_warn = 50\ncompact_pct = 75\n");
+        assert_eq!((c.thresholds.ctx_warn, c.thresholds.ctx_crit), (50, 80));
+        let text = to_file_text(&c).unwrap();
+        assert!(text.contains("compact_at = 75"), "{text}");
+        assert!(!text.contains("compact_pct"), "{text}");
+        assert!(
+            to_file_text(&Config::default())
+                .unwrap()
+                .contains("compact_at = \"auto\"")
+        );
     }
 
     #[test]

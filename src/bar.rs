@@ -337,7 +337,9 @@ pub fn render(
         });
     }
     if shown("ctx") {
+        let compacting = st.agents.first().is_some_and(|a| st.compacting(a, now_ms));
         segs.push(match u.ctx_pct {
+            _ if compacting => format!("ctx {}", paint(color, "33", "⟲ compacting")),
             Some(p) => format!(
                 "ctx {}",
                 paint(
@@ -740,6 +742,10 @@ mod tests {
         };
         let row = render(&st, &u, &later, &Config::default(), NOW, 200, false);
         assert!(!row.contains("~11t"), "{row}");
+        let mut busy = st.clone();
+        busy.agents[0].compacting = Some(NOW - 5_000);
+        let row = render(&busy, &u, &soon, &Config::default(), NOW, 200, false);
+        assert!(row.contains("│ ctx ⟲ compacting │"), "{row}");
         let clash = Extras {
             conflicts: vec![crate::conflicts::Conflict {
                 path: "/x/a.rs".into(),

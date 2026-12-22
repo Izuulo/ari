@@ -79,7 +79,8 @@ pub fn usage(path: &Path) -> Usage {
         ctx_size: t.window,
         ctx_pct: used
             .zip(t.window.filter(|w| *w > 0))
-            .map(|(u, w)| u as f64 / w as f64 * 100.0),
+            .map(|(u, w)| (u as f64 / w as f64 * 100.0).min(100.0)),
+        window: t.window,
         five_h: limit("primary"),
         seven_d: limit("secondary"),
         ..Default::default()

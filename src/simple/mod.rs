@@ -31,6 +31,7 @@ pub fn phrase(st: &State, a: &Agent, now: u64) -> String {
                 "finished"
             }
         }
+        _ if st.compacting(a, now) => "making room to think",
         AgentStatus::Stale => "taking a break",
         AgentStatus::Running if a.id == "main" && !st.turn_active => "waiting for you",
         AgentStatus::Running => match a.recent.back() {

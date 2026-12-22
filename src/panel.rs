@@ -5,6 +5,7 @@ use crate::config::{Config, Look};
 use crate::recap::Recap;
 use crate::state::{AgentStatus, ErrorRec, State, Verdict};
 use crate::usage::{Limit, Usage};
+use crate::window::Window;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -1439,10 +1440,10 @@ fn rate(pts: &[(u64, f64)]) -> Option<f64> {
 
 #[allow(clippy::too_many_arguments)]
 fn usage(st: &State, u: &Usage, x: &Extras, cfg: &Config, c: &Ctx, now: u64) -> Vec<Row> {
-    let mut ctx_tail = match (u.ctx_used, u.ctx_size) {
-        (Some(used), Some(size)) => format!("  {}/{}", tokens_k(used), tokens_k(size)),
-        _ => String::new(),
-    };
+    let window = Window::of_session(u, x.app, x.tokens.as_ref());
+    let mut ctx_tail = u.ctx_used.map_or(String::new(), |used| {
+        format!("  {}/{}", tokens_k(used), tokens_k(window.size))
+    });
     if let Some(t) = trend(&recent(&x.samples, |s| s.ctx)) {
         ctx_tail += &format!(" {t}");
     }
@@ -1472,7 +1473,7 @@ fn usage(st: &State, u: &Usage, x: &Extras, cfg: &Config, c: &Ctx, now: u64) -> 
         .as_ref()
         .filter(|_| u.ctx_pct.is_some())
         .map_or(0, |t| t.main.start);
-    if let Some((text, large)) = start_note(start, u.ctx_size.unwrap_or(200_000)) {
+    if let Some((text, large)) = start_note(start, window.size) {
         let text = format!("    {text}");
         rows.push(vec![if large {
             c.span(text, Style::new().fg(Color::Yellow))
@@ -1480,12 +1481,20 @@ fn usage(st: &State, u: &Usage, x: &Extras, cfg: &Config, c: &Ctx, now: u64) -> 
             c.dim(text)
         }]);
     }
-    if let Some(n) = x.compacts_in.filter(|n| *n <= crate::bar::COMPACT_SOON) {
-        let s = if n == 1 { "" } else { "s" };
+    let soon = x.compacts_in.filter(|n| *n <= crate::bar::COMPACT_SOON);
+    if st.agents.first().is_some_and(|a| st.compacting(a, now)) {
         rows.push(vec![c.span(
-            format!("    compacts in ~{n} turn{s}"),
+            "    ⟲ compacting now".to_string(),
             Style::new().fg(Color::Yellow),
         )]);
+    } else if let (Some(n), Some(at)) = (soon, window.at(cfg)) {
+        let s = if n == 1 { "" } else { "s" };
+        rows.push(vec![c.span(
+            format!("    compacts in ~{n} turn{s} · {at}"),
+            Style::new().fg(Color::Yellow),
+        )]);
+    } else if u.ctx_pct.is_some() {
+        rows.push(vec![c.dim(format!("    {}", window.note(cfg)))]);
     }
     if let Some(t) = st.compacted_at {
         rows.push(vec![c.dim(format!("    ⟲ compacted {}", local_hhmm(t)))]);
@@ -3105,7 +3114,10 @@ pub(crate) mod tests {
             60,
             false,
         ));
-        assert!(out.contains("│     compacts in ~4 turns"), "{out}");
+        assert!(
+            out.contains("│     compacts in ~4 turns · at ~167k (84%)"),
+            "{out}"
+        );
         let later = Extras {
             compacts_in: Some(11),
             ..Default::default()
@@ -3123,6 +3135,38 @@ pub(crate) mod tests {
             false,
         ));
         assert!(!out.contains("compacts in"), "{out}");
+        assert!(out.contains("│     compacts at ~167k (84%)"), "{out}");
+    }
+
+    #[test]
+    fn usage_measures_against_the_auto_compact_window() {
+        let (mut st, _) = multi();
+        let mut u = crate::usage::from_value(&serde_json::json!({
+            "context_window": {"total_input_tokens": 159_950,
+                "context_window_size": 1_000_000, "used_percentage": 40}}));
+        let show = |st: &State, u: &Usage| {
+            to_plain(&lines(
+                st,
+                u,
+                &Extras::default(),
+                &Config::default(),
+                View::default(),
+                NOW,
+                "12:41",
+                70,
+                60,
+                false,
+            ))
+        };
+        let out = show(&st, &u);
+        assert!(out.contains("40%  159k/400k"), "{out}");
+        assert!(out.contains("│     compacts at ~367k (92%)"), "{out}");
+        u.compact_off = true;
+        assert!(show(&st, &u).contains("│     auto-compact off"));
+        st.agents[0].compacting = Some(NOW - 5_000);
+        let out = show(&st, &u);
+        assert!(out.contains("│     ⟲ compacting now"), "{out}");
+        assert!(!out.contains("auto-compact off"), "{out}");
     }
 
     #[test]

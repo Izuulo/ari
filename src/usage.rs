@@ -15,9 +15,15 @@ pub struct Usage {
     pub dir: Option<String>,
     /// Claude Code's title for the session ("next milestone").
     pub session_name: Option<String>,
+    /// Percent of the auto-compact window in use, 100 at most.
     pub ctx_pct: Option<f64>,
+    /// The model's full window; the session may compact well before it.
     pub ctx_size: Option<u64>,
     pub ctx_used: Option<u64>,
+    /// The auto-compact window, when the payload says enough to tell.
+    pub window: Option<u64>,
+    /// Auto-compaction is switched off.
+    pub compact_off: bool,
     pub five_h: Option<Limit>,
     pub seven_d: Option<Limit>,
     pub cost_usd: Option<f64>,
@@ -80,8 +86,18 @@ pub fn load(dir: &std::path::Path) -> Usage {
     };
     serde_json::from_slice(&b)
         .ok()
-        .map(|v| from_value(&v))
+        .map(|v| read(&v))
         .unwrap_or_default()
+}
+
+/// `from_value`, plus the one thing about the window the payload leaves out: whether
+/// auto-compaction is off. That can only be when the window is the model's full size.
+pub fn read(v: &Value) -> Usage {
+    let mut u = from_value(v);
+    u.compact_off = u.window.is_some()
+        && u.window == u.ctx_size
+        && crate::window::auto_compact_off(u.dir.as_deref().map(std::path::Path::new));
+    u
 }
 
 pub fn from_value(v: &Value) -> Usage {
@@ -94,6 +110,9 @@ pub fn from_value(v: &Value) -> Usage {
             resets_at: u(&format!("/rate_limits/{name}/resets_at")).unwrap_or(0),
         })
     };
+    let ctx_pct = f("/context_window/used_percentage");
+    let ctx_size = u("/context_window/context_window_size");
+    let ctx_used = u("/context_window/total_input_tokens");
     let dir = s("/workspace/project_dir")
         .or_else(|| s("/workspace/current_dir"))
         .or_else(|| s("/cwd"));
@@ -112,9 +131,13 @@ pub fn from_value(v: &Value) -> Usage {
         }),
         dir,
         session_name: s("/session_name"),
-        ctx_pct: f("/context_window/used_percentage"),
-        ctx_size: u("/context_window/context_window_size"),
-        ctx_used: u("/context_window/total_input_tokens"),
+        window: ctx_used
+            .zip(ctx_pct)
+            .and_then(|(n, pct)| crate::window::from_reading(n, pct, ctx_size)),
+        compact_off: false,
+        ctx_pct: ctx_pct.map(|p| p.min(100.0)),
+        ctx_size,
+        ctx_used,
         five_h: limit("five_hour"),
         seven_d: limit("seven_day"),
         cost_usd: f("/cost/total_cost_usd"),
@@ -210,6 +233,20 @@ mod tests {
         );
         assert_eq!(u.seven_d.unwrap().pct, 34.5);
         assert_eq!((u.cost_usd, u.api_duration_ms), (Some(2.69), Some(594000)));
+    }
+
+    #[test]
+    fn the_window_is_where_it_compacts() {
+        // Claude Code 2.1.354 on a 1M model.
+        let at = |used: u64, pct: Value| {
+            from_value(&json!({"context_window": {"total_input_tokens": used,
+                "context_window_size": 1_000_000, "used_percentage": pct}}))
+        };
+        let u = at(159_950, json!(40));
+        assert_eq!((u.window, u.ctx_size), (Some(400_000), Some(1_000_000)));
+        assert_eq!(at(273_393, json!(27)).window, Some(1_000_000));
+        assert_eq!(at(0, Value::Null).window, None, "no reply yet");
+        assert_eq!(at(500_000, json!(125)).ctx_pct, Some(100.0));
     }
 
     #[test]
