@@ -15,6 +15,8 @@ const RESERVE: u64 = 33_000;
 const TUNED: u64 = 400_000;
 const SMALL: u64 = 200_000;
 const LARGE: u64 = 1_000_000;
+/// Codex leaves this much prompt and tools out of its percentages (`BASELINE_TOKENS`).
+const CODEX_BASELINE: u64 = 12_000;
 /// Under this, a whole-number percentage fits too many windows.
 const MIN_PCT: f64 = 5.0;
 
@@ -60,7 +62,9 @@ impl Window {
 
     /// Percent of the window in use, 100 at most.
     pub fn pct(self, used: u64) -> f64 {
-        (used as f64 * 100.0 / self.size.max(1) as f64).min(100.0)
+        let base = baseline(self.app);
+        let size = self.size.saturating_sub(base).max(1);
+        (used.saturating_sub(base) as f64 * 100.0 / size as f64).min(100.0)
     }
 
     /// Tokens in use when it compacts; `None` when it never does.
@@ -84,6 +88,11 @@ impl Window {
         self.at(cfg)
             .map_or("auto-compact off".into(), |at| format!("compacts {at}"))
     }
+}
+
+/// Tokens the app doesn't count as used.
+fn baseline(app: App) -> u64 {
+    if app == App::Codex { CODEX_BASELINE } else { 0 }
 }
 
 /// The main conversation's model: the transcript's id, else the payload's name.
@@ -148,7 +157,10 @@ pub fn guess(model: Option<&str>, full: Option<u64>, used: u64) -> u64 {
 /// Tokens in use when auto-compaction starts.
 pub fn trigger(at: CompactAt, app: App, window: u64) -> u64 {
     match at {
-        CompactAt::Pct(p) => window * u64::from(p) / 100,
+        CompactAt::Pct(p) => {
+            let base = baseline(app).min(window);
+            base + (window - base) * u64::from(p) / 100
+        }
         // Codex compacts at 90% of the model's window and reports 95% of it as the window.
         CompactAt::Auto if app == App::Codex => window * 90 / 95,
         CompactAt::Auto => window.saturating_sub(RESERVE).max(window / 2),
@@ -196,6 +208,22 @@ mod tests {
     use super::*;
 
     const M: u64 = 1_000_000;
+
+    #[test]
+    fn codex_percentages_leave_out_the_baseline() {
+        let w = Window {
+            size: 272_000,
+            app: App::Codex,
+            ..Default::default()
+        };
+        assert_eq!(w.pct(9_000), 0.0);
+        assert_eq!(w.pct(12_000 + 130_000), 50.0);
+        assert_eq!(w.pct(300_000), 100.0);
+        let mut cfg = Config::default();
+        assert_eq!(w.at(&cfg).unwrap(), "at ~257k (94%)");
+        cfg.thresholds.compact_at = CompactAt::Pct(80);
+        assert_eq!(w.at(&cfg).unwrap(), "at ~220k (80%)");
+    }
 
     #[test]
     fn window_from_a_reading() {

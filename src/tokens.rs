@@ -262,6 +262,20 @@ pub fn subagent_path(main: &str, agent_id: &str) -> String {
     )
 }
 
+/// Workflow agents log to `subagents/workflows/<run>/agent-<id>.jsonl`: (id, path) each.
+fn workflow_logs(main: &str) -> Vec<(String, std::path::PathBuf)> {
+    let list = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten();
+    let root = Path::new(main.strip_suffix(".jsonl").unwrap_or(main)).join("subagents/workflows");
+    list(&root)
+        .flat_map(|run| list(&run.path()))
+        .filter_map(|f| {
+            let name = f.file_name().into_string().ok()?;
+            let id = name.strip_prefix("agent-")?.strip_suffix(".jsonl")?;
+            Some((id.to_string(), f.path()))
+        })
+        .collect()
+}
+
 pub fn cached(dir: &Path) -> TokenCache {
     std::fs::read(dir.join("tokens.json"))
         .ok()
@@ -310,6 +324,10 @@ pub fn update(dir: &Path, st: &State, transcript: Option<&str>) -> TokenCache {
         if let Some(p) = path {
             read_ledger(Path::new(&p), c.agents.entry(a.id.clone()).or_default());
         }
+    }
+    // No hook need have named these; one that did reads on from the same place.
+    for (id, p) in transcript.filter(|_| !codex).map_or(vec![], workflow_logs) {
+        read_ledger(&p, c.agents.entry(id).or_default());
     }
     c.agents.retain(|_, l| l.offset > 0);
     if c != before
@@ -383,6 +401,39 @@ pub fn savings(l: &Ledger, cost_usd: Option<f64>, prices: &BTreeMap<String, Pric
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn workflow_agents_are_counted_once() {
+        let d = std::env::temp_dir().join(format!("ari-tok-wf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let line = |id: &str, n: u64| {
+            serde_json::json!({"type": "assistant", "message": {"id": id, "model": "claude-opus-5-6",
+                "usage": {"input_tokens": n, "output_tokens": 1}}})
+            .to_string()
+                + "\n"
+        };
+        let run = d.join("s/subagents/workflows/wf_1");
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(d.join("s.jsonl"), line("m", 1_000)).unwrap();
+        std::fs::write(run.join("agent-w1.jsonl"), line("a", 20)).unwrap();
+        std::fs::write(run.join("agent-w2.jsonl"), line("b", 300)).unwrap();
+        std::fs::write(run.join("agent-w2.meta.json"), "{}").unwrap();
+        std::fs::write(run.join("journal.jsonl"), line("c", 9_999)).unwrap();
+        // Hooks named w1 and gave its log; nothing named w2.
+        let mut st = State::default();
+        st.agents.push(crate::state::Agent {
+            id: "w1".into(),
+            transcript: Some(run.join("agent-w1.jsonl").to_string_lossy().into()),
+            ..Default::default()
+        });
+        let main = d.join("s.jsonl").to_string_lossy().to_string();
+        for _ in 0..2 {
+            let c = update(&d, &st, Some(&main));
+            assert_eq!(c.agents.keys().collect::<Vec<_>>(), ["w1", "w2"]);
+            assert_eq!(c.total().input, 1_320);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn short_model_keeps_other_providers_and_drops_suffix() {
         assert_eq!(super::short_model("gpt-5.5-codex"), "gpt-5.5-codex");
