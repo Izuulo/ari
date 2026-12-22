@@ -154,11 +154,15 @@ fn multi_panel_with_tokens() {
         ..Default::default()
     };
     let t = events.last().unwrap().t;
+    let cfg = Config {
+        show_panel: vec!["session".into()],
+        ..Config::default()
+    };
     let lines = panel::lines(
         &s,
         &u,
         &x,
-        &Config::default(),
+        &cfg,
         panel::View::default(),
         t,
         "12:00",
@@ -167,7 +171,8 @@ fn multi_panel_with_tokens() {
         false,
     );
     let out = panel::to_plain(&lines);
-    assert!(out.contains("481k · 3.1k out · cache 90% hit"), "{out}");
+    assert!(out.contains("481k · 3.1k out"), "{out}");
+    assert!(out.contains("cache    90% hit"), "{out}");
     insta::assert_snapshot!(out);
 }
 

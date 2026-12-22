@@ -2,19 +2,22 @@
 source: tests/fixtures.rs
 expression: out
 ---
-╭─ ARI ──────────────────────────────────────── 12:00 ─╮
-│ ✓ DONE · tests failing · DeepSeek · Run the tests a… │
-├─ agents ─────────────────────────────────────────────┤
-│ ◌ main      idle                                     │
-│ └─✓ default done 1s · Listed the files.              │
-├─ calls ──────────────────────────────────────────────┤
-│  6s Agent general-purpose:                         ✓ │
-│  9s Edit  b.rs                                     ✓ │
-│ 12s Bash  cargo test                               ✗ │
-│ 15s Bash  ls                                       ✓ │
-├─ session ────────────────────────────────────────────┤
-│ tests   ✗ 1/4                                        │
-│ time    18s · model 100%                             │
-├─ errors ─────────────────────────────────────────────┤
-│ ✗ 10s  cargo test · test result: FAILED. 3 passed; … │
+╭─┐ARI┌─┐/p┌───────────────────────────────────┐12:00┌─╮
+│ ✓ DONE · tests failing  DeepSeek  Run the tests and… │
+╰──────────────────────────────────────────────────────╯
+╭─┐agents┌─────────────────────────────────────────────╮
+│ ◌ main     idle                                      │
+│ ✓ default  Listed the files.                      1s │
+╰──────────────────────────────────────────────────────╯
+╭─┐errors┌─────────────────────────────────────────────╮
+│ ✗ cargo test  test result: FAILED. 3 passed; 1…  10s │
+╰──────────────────────────────────────────────────────╯
+╭─┐usage┌──────────────────────────────────────────────╮
+│ time 18s                  tests ✗ 1/4                │
+╰──────────────────────────────────────────────────────╯
+╭─┐calls┌──────────────────────────────────────────────╮
+│ Agent  general-purpose:                              │
+│ Edit   b.rs                                          │
+│ Bash   cargo test                                  ✗ │
+│ Bash   ls                                            │
 ╰──────────────────────────────────────────────────────╯

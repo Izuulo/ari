@@ -100,8 +100,18 @@ impl Spend {
     }
 }
 
-/// A session dir's `usage.json` (the last statusline payload); defaults when missing or broken.
+/// What is known of a session's usage. Its folder comes from the hooks when there is no
+/// statusline to name it, as in the desktop app.
 pub fn load(dir: &std::path::Path) -> Usage {
+    let mut u = stored(dir);
+    if u.dir.is_none() {
+        u.dir = crate::sessions::cwd_of(dir);
+    }
+    u
+}
+
+/// A session dir's `usage.json` (the last statusline payload); defaults when missing or broken.
+fn stored(dir: &std::path::Path) -> Usage {
     let Ok(b) = std::fs::read(dir.join("usage.json")) else {
         // Codex has no statusline: its numbers come from the rollout log.
         return match crate::app::of(dir) {
@@ -241,10 +251,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         assert_eq!(load(&d), Usage::default());
         std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("meta.json"), r#"{"cwd":"/x/proj"}"#).unwrap();
+        assert_eq!(load(&d).dir.as_deref(), Some("/x/proj"), "no statusline");
         std::fs::write(d.join("usage.json"), r#"{"session_id":"s1"}"#).unwrap();
         assert_eq!(load(&d).session_id.as_deref(), Some("s1"));
+        assert_eq!(load(&d).dir.as_deref(), Some("/x/proj"));
         std::fs::write(d.join("usage.json"), "not json").unwrap();
-        assert_eq!(load(&d), Usage::default());
+        let named = Usage {
+            dir: Some("/x/proj".into()),
+            ..Default::default()
+        };
+        assert_eq!(load(&d), named);
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -37,7 +37,7 @@ pub struct Screen<'a> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub group: &'static str,
-    /// A `Config` field, `color.<role>`, `hide.<segment>`, `show.<segment>`, `hide_panel.<section>`,
+    /// A `Config` field, `color.<role>`, `hide.<segment>`, `show.<segment>`, `panel.<box>`,
     /// `notify_on.<verdict>`, `chain.<index>`, `chain.add` or `price.<model>`.
     pub key: String,
     pub label: String,
@@ -68,14 +68,14 @@ const FIRST: [(&str, &str, &str); 16] = [
 ];
 /// The rows below them.
 const NEXT: [(&str, &str, &str); 22] = [
-    ("PANEL", "hide_panel.tasks", "task checklist"),
-    ("PANEL", "hide_panel.agents", "agents · subagents"),
-    ("PANEL", "hide_panel.errors", "errors · failed calls"),
-    ("PANEL", "hide_panel.usage", "usage · context, limits"),
-    ("PANEL", "hide_panel.session", "session · cost, time"),
-    ("PANEL", "hide_panel.calls", "calls · recent tool calls"),
-    ("PANEL", "hide_panel.turns", "turns · recent turns"),
-    ("PANEL", "hide_panel.git", "git · commits, PRs"),
+    ("PANEL", "panel.tasks", "task progress bar"),
+    ("PANEL", "panel.agents", "agents · who does what"),
+    ("PANEL", "panel.usage", "usage · context, limits"),
+    ("PANEL", "panel.calls", "calls · recent tool calls"),
+    ("PANEL", "panel.errors", "errors · while any open"),
+    ("PANEL", "panel.session", "session · cost, cache"),
+    ("PANEL", "panel.turns", "turns · recent turns"),
+    ("PANEL", "panel.git", "git · commits, PRs"),
     ("PANEL", "auto_clear", "auto-clear done agents"),
     ("PANEL", "hide_stale", "hide stale agents"),
     ("ALERTS", "bell", "bell"),
@@ -208,23 +208,6 @@ pub fn set_text(cfg: &mut Config, key: &str, typed: &str) -> Result<(), String> 
     Ok(())
 }
 
-/// An on/off row's off-list and id: `hide.<segment>` or `hide_panel.<section>`.
-fn switch<'a>(cfg: &'a Config, key: &'a str) -> Option<(&'a Vec<String>, &'a str)> {
-    match key.split_once('.')? {
-        ("hide", id) => Some((&cfg.hide, id)),
-        ("hide_panel", id) => Some((&cfg.hide_panel, id)),
-        _ => None,
-    }
-}
-
-fn switch_mut<'a>(cfg: &'a mut Config, key: &'a str) -> Option<(&'a mut Vec<String>, &'a str)> {
-    match key.split_once('.')? {
-        ("hide", id) => Some((&mut cfg.hide, id)),
-        ("hide_panel", id) => Some((&mut cfg.hide_panel, id)),
-        _ => None,
-    }
-}
-
 fn on(b: bool) -> String {
     if b { "on" } else { "off" }.into()
 }
@@ -242,8 +225,11 @@ pub fn value(cfg: &Config, key: &str) -> String {
     if let Some(id) = key.strip_prefix("show.") {
         return on(cfg.shows(id));
     }
-    if let Some((list, id)) = switch(cfg, key) {
-        return on(!list.iter().any(|h| h == id));
+    if let Some(id) = key.strip_prefix("hide.") {
+        return on(!cfg.hide.iter().any(|h| h == id));
+    }
+    if let Some(id) = key.strip_prefix("panel.") {
+        return on(cfg.panel_on(id));
     }
     if let Some(id) = key.strip_prefix("notify_on.") {
         return on(cfg.notify.on.iter().any(|v| v == id));
@@ -323,13 +309,17 @@ pub fn step(cfg: &mut Config, key: &str, dir: i8) {
         }
         return;
     }
-    if let Some((list, id)) = switch_mut(cfg, key) {
-        match list.iter().position(|h| h == id) {
+    if let Some(id) = key.strip_prefix("hide.") {
+        match cfg.hide.iter().position(|h| h == id) {
             Some(i) => {
-                list.remove(i);
+                cfg.hide.remove(i);
             }
-            None => list.push(id.into()),
+            None => cfg.hide.push(id.into()),
         }
+        return;
+    }
+    if let Some(id) = key.strip_prefix("panel.") {
+        cfg.set_panel(id, !cfg.panel_on(id));
         return;
     }
     if let Some(id) = key.strip_prefix("notify_on.") {
@@ -539,8 +529,12 @@ pub fn reset(cfg: &mut Config, key: &str) {
         cfg.colors.remove(role);
         return;
     }
-    if let Some((list, id)) = switch_mut(cfg, key) {
-        list.retain(|h| h != id);
+    if let Some(id) = key.strip_prefix("hide.") {
+        cfg.hide.retain(|h| h != id);
+        return;
+    }
+    if let Some(id) = key.strip_prefix("panel.") {
+        cfg.set_panel(id, def.panel_on(id));
         return;
     }
     if let Some(id) = key.strip_prefix("notify_on.") {
@@ -613,12 +607,11 @@ mod tests {
             };
             assert_eq!(i.unwrap().group, group, "{}", f.id);
         }
-        for f in SECTIONS {
-            let i = it
-                .iter()
-                .find(|i| i.key == format!("hide_panel.{f}"))
-                .unwrap();
+        for (f, on) in SECTIONS {
+            let i = it.iter().find(|i| i.key == format!("panel.{f}")).unwrap();
             assert_eq!(i.group, "PANEL", "{f}");
+            let want = if on { "on" } else { "off" };
+            assert_eq!(value(&Config::default(), &i.key), want, "{f}");
         }
         let mut groups: Vec<&str> = it.iter().map(|i| i.group).collect();
         groups.dedup();
@@ -885,17 +878,22 @@ mod tests {
         step(&mut c, "hide.tasks", 1);
         assert_eq!(c.hide, ["tasks"]);
         assert_eq!(value(&c, "hide.tasks"), "off");
-        assert_eq!(value(&c, "hide_panel.tasks"), "on", "statusline only");
+        assert_eq!(value(&c, "panel.tasks"), "on", "statusline only");
         step(&mut c, "hide.cost", -1);
         assert_eq!(c.hide, ["tasks", "cost"]);
         step(&mut c, "hide.tasks", 1);
         assert_eq!(c.hide, ["cost"]);
         assert_eq!(value(&c, "hide.tasks"), "on");
-        step(&mut c, "hide_panel.turns", 1);
-        assert_eq!(c.hide_panel, ["turns"]);
+        step(&mut c, "panel.calls", 1);
+        step(&mut c, "panel.turns", 1);
+        assert_eq!(
+            (&c.hide_panel[..], &c.show_panel[..]),
+            (&["calls".to_string()][..], &["turns".to_string()][..])
+        );
         assert_eq!(c.hide, ["cost"]);
-        reset(&mut c, "hide_panel.turns");
-        assert!(c.hide_panel.is_empty());
+        reset(&mut c, "panel.calls");
+        reset(&mut c, "panel.turns");
+        assert!(c.hide_panel.is_empty() && c.show_panel.is_empty());
     }
 
     #[test]
@@ -949,8 +947,8 @@ mod tests {
     #[test]
     fn task_checklist_is_listed_and_on() {
         let it = items(&Config::default(), &[]);
-        let t = it.iter().find(|i| i.label == "task checklist").unwrap();
-        assert_eq!(t.key, "hide_panel.tasks");
+        let t = it.iter().find(|i| i.label == "task progress bar").unwrap();
+        assert_eq!(t.key, "panel.tasks");
         assert_eq!(t.group, "PANEL");
         assert_eq!(value(&Config::default(), &t.key), "on");
     }
@@ -1005,7 +1003,7 @@ mod screen_tests {
             "STATUSLINE DETAILS",
             "PANEL",
             "▸ theme",
-            "task checklist",
+            "task progress bar",
             "~/.config/ari/config.toml",
         ] {
             assert!(text.contains(want), "{want} in\n{text}");

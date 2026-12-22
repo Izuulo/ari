@@ -2,41 +2,31 @@
 source: tests/fixtures.rs
 expression: out
 ---
-╭─ ARI ──────────────────────────────────────── 12:00 ─╮
-│ ✓ DONE · Do these steps in order, using the tool…    │
-│ don't-ask mode                                       │
-│ ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰ 4/4 tasks                       │
-├─ agents ─────────────────────────────────────────────┤
-│ ◌ main      haiku-5-5 · idle · 417k tok              │
-│ ├─✓ Explore haiku-5-5 · done 2s · 32k tok · calc.py… │
-│ └─✓ Explore haiku-5-5 · done 1s · 32k tok · The fil… │
-├─ calls ──────────────────────────────────────────────┤
-│  1s TaskU plan                                 ✓ .0s │
-│  2s TaskU plan                                 ✓ .0s │
-│  2s TaskU plan                                 ✓ .0s │
-│  4s Agent Explore: Describe test_calc.py      ✓ 1.8s │
-│  5s Agent Explore: Describe calc.py           ✓ 2.1s │
-│  7s TaskU plan                                 ✓ .0s │
-│  7s TaskU plan                                 ✓ .0s │
-│  8s Bash  python3 test_calc.py                 ✓ .0s │
-│  9s Edit  calc.py                              ✓ .0s │
-│ 12s Bash  python3 test_calc.py                ✗ 1.3s │
-│ 13s TaskU plan                                 ✓ .0s │
-│ 13s TaskU plan                                 ✓ .0s │
-│ 14s Write test_calc.py                         ✓ .0s │
-│ 14s Write calc.py                              ✓ .0s │
-│ 16s TaskU plan                                 ✓ .0s │
-│ 17s TaskC plan                                 ✓ .0s │
-│ 17s TaskC plan                                 ✓ .0s │
-│ 17s TaskC plan                                 ✓ .0s │
-│ 17s TaskC plan                                 ✓ .0s │
-│ 18s ToolS ToolSearch                           ✓ .0s │
-├─ usage ──────────────────────────────────────────────┤
+╭─┐ARI┌───────────┐haiku-5-5┌─┐don't-ask mode┌─┐12:00┌─╮
+│ ✓ DONE  Do these steps in order, using the tool…     │
+│ ■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■  4/4 │
+╰──────────────────────────────────────────────────────╯
+╭─┐agents┌─────────────────────────────────────────────╮
+│ ◌ main     idle                                      │
+│ ✓ Explore  calc.py defines an add(a, b) functio…  2s │
+│ ✓ Explore  The file imports add from a calc mod…  1s │
+╰──────────────────────────────────────────────────────╯
+╭─┐usage┌──────────────────────────────────────────────╮
 │ ▲ at this pace: 5h limit in ~55m                     │
-├─ session ────────────────────────────────────────────┤
-│ cost    $0.12 · $0.03/task done                      │
-│ tokens  481k · 3.1k out · cache 90% hit, saved $0.39 │
-│ time    40s · claude 75% · tools 10%                 │
-├─ errors ─────────────────────────────────────────────┤
-│ no open errors · 1 fixed · 1s on failed calls (e)    │
+╰──────────────────────────────────────────────────────╯
+╭─┐calls┌──────────────────────────────────────────────╮
+│ Plan                                              ×3 │
+│ Agent  Explore: Describe test_calc.py           1.8s │
+│ Agent  Explore: Describe calc.py                2.1s │
+│ Plan                                              ×2 │
+│ Bash   python3 test_calc.py                          │
+│ Edit   calc.py                                       │
+│ Bash   python3 test_calc.py                  1.3s  ✗ │
+│ Plan                                              ×2 │
+╰──────────────────────────────────────────────────────╯
+╭─┐session┌────────────────────────────────────────────╮
+│ cost     $0.12 · $0.03/task                          │
+│ tokens   481k · 3.1k out                             │
+│ cache    90% hit · saved $0.39                       │
+│ time     40s · claude 75% · tools 10%                │
 ╰──────────────────────────────────────────────────────╯

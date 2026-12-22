@@ -292,10 +292,17 @@ pub fn run(args: &[String]) -> ! {
     let mut progress = 0.0_f64;
     let mut last = Instant::now();
     let color = std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
-    let result = watch::run_tui(View::default(), |view, _tab, w, h| {
+    let first = View {
+        keys: true,
+        ..Default::default()
+    };
+    let result = watch::run_tui(first, |view, _tab, w, h| {
         // The demo replays with defaults; it has no settings screen.
         view.settings = None;
         take_look(view, &mut cfg);
+        if let Some(id) = view.toggle.take().and_then(|k| config::BOX_KEYS.get(k)) {
+            cfg.set_panel(id, !cfg.panel_on(id));
+        }
         view.look = look_of(view, &cfg);
         let (st, u, x, now) = frame_for(rec, app, &events, progress as u64);
         progress += last.elapsed().as_secs_f64()
@@ -328,7 +335,12 @@ pub fn run(args: &[String]) -> ! {
                 Some(st.agents.len().max(1)),
             );
         }
-        let lines = panel::lines(&st, &u, &x, &cfg, *view, now, &clock, w, h, color);
+        // The simple views name their own keys.
+        let footer = (view.recap || cfg.view.watch == Look::Full)
+            .then(|| panel::footer(view, &cfg, None, None, w, color));
+        let room = h.saturating_sub(footer.is_some() as u16);
+        let mut lines = panel::lines(&st, &u, &x, &cfg, *view, now, &clock, w, room, color);
+        lines.extend(footer);
         (paint(lines), animating, Alignment::Left, None, None)
     });
     if let Err(e) = result {

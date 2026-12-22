@@ -3,96 +3,72 @@ source: tests/fixtures.rs
 expression: "out.join(\"\\n\")"
 ---
 --- after failure ---
-╭─ ARI ──────────────────────────────────────── 12:00 ─╮
-│ ↻ RETRYING · Do these steps in order, using the too… │
-│ don't-ask mode                                       │
-│ ▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ 1/4 tasks                       │
-│ ▸ now: build                                         │
-├─ agents ─────────────────────────────────────────────┤
-│ ⠏ main   thinking…                                   │
-├─ calls ──────────────────────────────────────────────┤
-│  1s Bash  python3 test_calc.py                ✗ 1.3s │
-│  2s TaskU plan                                 ✓ .0s │
-│  2s TaskU plan                                 ✓ .0s │
-│  3s Write test_calc.py                         ✓ .0s │
-│  4s Write calc.py                              ✓ .0s │
-│  5s TaskU plan                                 ✓ .0s │
-│  6s TaskC plan                                 ✓ .0s │
-│  6s TaskC plan                                 ✓ .0s │
-│  6s TaskC plan                                 ✓ .0s │
-│  7s TaskC plan                                 ✓ .0s │
-│  8s ToolS ToolSearch                           ✓ .0s │
-├─ session ────────────────────────────────────────────┤
-│ time    10s · claude 87% · tools 13%                 │
-├─ errors ─────────────────────────────────────────────┤
-│ ✗ 0s   python3 test_calc.py · AssertionError         │
-│ 1s on failed calls                                   │
+╭─┐ARI┌───────────────────────┐don't-ask mode┌─┐12:00┌─╮
+│ ↻ RETRYING  Do these steps in order, using the tool… │
+│ build                                                │
+│ ■■■■■■■■■■■■···································  1/4 │
+╰──────────────────────────────────────────────────────╯
+╭─┐agents┌─────────────────────────────────────────────╮
+│ ⠏ main  thinking…                                    │
+╰──────────────────────────────────────────────────────╯
+╭─┐errors┌─────────────────────────────────────────────╮
+│ ✗ python3 test_calc.py  AssertionError            0s │
+╰──────────────────────────────────────────────────────╯
+╭─┐usage┌──────────────────────────────────────────────╮
+│ time 10s                                             │
+╰──────────────────────────────────────────────────────╯
+╭─┐calls┌──────────────────────────────────────────────╮
+│ Bash   python3 test_calc.py                  1.3s  ✗ │
+│ Plan                                              ×2 │
+│ Write  test_calc.py                                  │
+│ Write  calc.py                                       │
+│ Plan                                              ×5 │
+│ tool   ToolSearch                                    │
 ╰──────────────────────────────────────────────────────╯
 --- two agents ---
-╭─ ARI ──────────────────────────────────────── 12:00 ─╮
-│ ● ON TRACK · Do these steps in order, using the too… │
-│ don't-ask mode                                       │
-│ ▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱ 2/4 tasks                       │
-│ ▸ now: survey                                        │
-├─ agents ─────────────────────────────────────────────┤
-│ ⠦ main      agent Explore: Describe test_calc.py · … │
-│ ├─⠦ Explore thinking… · 1 call · 1s                  │
-│ └─⠦ Explore reading test_calc.py 0s · 1 call · 0s    │
-├─ calls ──────────────────────────────────────────────┤
-│  0s Agent Explore: Describe test_calc.py           … │
-│  1s Agent Explore: Describe calc.py                … │
-│  3s TaskU plan                                 ✓ .0s │
-│  3s TaskU plan                                 ✓ .0s │
-│  4s Bash  python3 test_calc.py                 ✓ .0s │
-│  5s Edit  calc.py                              ✓ .0s │
-│  7s Bash  python3 test_calc.py                ✗ 1.3s │
-│  9s TaskU plan                                 ✓ .0s │
-│  9s TaskU plan                                 ✓ .0s │
-│ 10s Write test_calc.py                         ✓ .0s │
-│ 10s Write calc.py                              ✓ .0s │
-│ 12s TaskU plan                                 ✓ .0s │
-│ 13s TaskC plan                                 ✓ .0s │
-│ 13s TaskC plan                                 ✓ .0s │
-│ 13s TaskC plan                                 ✓ .0s │
-│ 13s TaskC plan                                 ✓ .0s │
-│ 14s ToolS ToolSearch                           ✓ .0s │
-├─ session ────────────────────────────────────────────┤
-│ time    16s · claude 92% · tools 8%                  │
-├─ errors ─────────────────────────────────────────────┤
-│ no open errors · 1 fixed · 1s on failed calls (e)    │
+╭─┐ARI┌───────────────────────┐don't-ask mode┌─┐12:00┌─╮
+│ ● ON TRACK  Do these steps in order, using the tool… │
+│ survey                                               │
+│ ■■■■■■■■■■■■■■■■■■■■■■■■·······················  2/4 │
+╰──────────────────────────────────────────────────────╯
+╭─┐agents┌─────────────────────────────────────────────╮
+│ ⠦ main     agent Explore: Describe test_calc.py   0s │
+│ ⠦ Explore  thinking…                              1s │
+│ ⠦ Explore  reading test_calc.py                   0s │
+╰──────────────────────────────────────────────────────╯
+╭─┐usage┌──────────────────────────────────────────────╮
+│ time 16s                                             │
+╰──────────────────────────────────────────────────────╯
+╭─┐calls┌──────────────────────────────────────────────╮
+│ Agent  Explore: Describe test_calc.py             0s │
+│ Agent  Explore: Describe calc.py                     │
+│ Plan                                              ×2 │
+│ Bash   python3 test_calc.py                          │
+│ Edit   calc.py                                       │
+│ Bash   python3 test_calc.py                  1.3s  ✗ │
+│ Plan                                              ×2 │
+│ Write  test_calc.py                                  │
 ╰──────────────────────────────────────────────────────╯
 --- end ---
-╭─ ARI ──────────────────────────────────────── 12:00 ─╮
-│ ✓ DONE · Do these steps in order, using the tool…    │
-│ don't-ask mode                                       │
-│ ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰ 4/4 tasks                       │
-├─ agents ─────────────────────────────────────────────┤
-│ ◌ main      idle                                     │
-│ ├─✓ Explore done 2s · calc.py defines an add(a, b) … │
-│ └─✓ Explore done 1s · The file imports add from a c… │
-├─ calls ──────────────────────────────────────────────┤
-│  1s TaskU plan                                 ✓ .0s │
-│  2s TaskU plan                                 ✓ .0s │
-│  2s TaskU plan                                 ✓ .0s │
-│  4s Agent Explore: Describe test_calc.py      ✓ 1.8s │
-│  5s Agent Explore: Describe calc.py           ✓ 2.1s │
-│  7s TaskU plan                                 ✓ .0s │
-│  7s TaskU plan                                 ✓ .0s │
-│  8s Bash  python3 test_calc.py                 ✓ .0s │
-│  9s Edit  calc.py                              ✓ .0s │
-│ 12s Bash  python3 test_calc.py                ✗ 1.3s │
-│ 13s TaskU plan                                 ✓ .0s │
-│ 13s TaskU plan                                 ✓ .0s │
-│ 14s Write test_calc.py                         ✓ .0s │
-│ 14s Write calc.py                              ✓ .0s │
-│ 16s TaskU plan                                 ✓ .0s │
-│ 17s TaskC plan                                 ✓ .0s │
-│ 17s TaskC plan                                 ✓ .0s │
-│ 17s TaskC plan                                 ✓ .0s │
-│ 17s TaskC plan                                 ✓ .0s │
-│ 18s ToolS ToolSearch                           ✓ .0s │
-├─ session ────────────────────────────────────────────┤
-│ time    20s · claude 81% · tools 19%                 │
-├─ errors ─────────────────────────────────────────────┤
-│ no open errors · 1 fixed · 1s on failed calls (e)    │
+╭─┐ARI┌───────────────────────┐don't-ask mode┌─┐12:00┌─╮
+│ ✓ DONE  Do these steps in order, using the tool…     │
+│ ■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■  4/4 │
+╰──────────────────────────────────────────────────────╯
+╭─┐agents┌─────────────────────────────────────────────╮
+│ ◌ main     idle                                      │
+│ ✓ Explore  calc.py defines an add(a, b) functio…  2s │
+│ ✓ Explore  The file imports add from a calc mod…  1s │
+╰──────────────────────────────────────────────────────╯
+╭─┐usage┌──────────────────────────────────────────────╮
+│ time 20s                                             │
+╰──────────────────────────────────────────────────────╯
+╭─┐calls┌──────────────────────────────────────────────╮
+│ Plan                                              ×3 │
+│ Agent  Explore: Describe test_calc.py           1.8s │
+│ Agent  Explore: Describe calc.py                2.1s │
+│ Plan                                              ×2 │
+│ Bash   python3 test_calc.py                          │
+│ Edit   calc.py                                       │
+│ Bash   python3 test_calc.py                  1.3s  ✗ │
+│ Plan                                              ×2 │
 ╰──────────────────────────────────────────────────────╯
